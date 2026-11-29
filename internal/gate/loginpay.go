@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -317,26 +318,36 @@ func (g *Gate) newLoginInvoice(route *LoginRoute, acct, net string, now time.Tim
 
 var (
 	errUnpaid    = errors.New("invoice not paid yet")
-	errUnderpaid = errors.New("the node reports less than the price received for this invoice")
+	errUnderpaid = errors.New("the node does not report this invoice as paid in full at the price")
 )
 
 const errCrossSite = "cross-site request refused"
 
 // loginSameSite reports whether a browser request to a login endpoint
 // comes from this site's own pages (login.js fetches same-origin). A
-// request without Sec-Fetch-Site or Origin (API clients, old browsers)
-// passes: the checks only stop a hostile page acting in a visitor's
-// browser, whose requests always carry Origin on POST. Only "same-origin"
-// and "none" pass Sec-Fetch-Site ("same-site" is a sibling subdomain);
-// Origin must name the request's own Host (a page cannot choose the Host
-// of the visitor's request), one of public_hosts or the origin's host.
+// request without Sec-Fetch-Site or Origin (API clients) passes: the
+// checks only stop a hostile page acting in a visitor's browser, whose
+// requests always carry Origin on POST. Only "same-origin" and "none"
+// pass Sec-Fetch-Site ("same-site" is a sibling subdomain). Without
+// public_hosts, that header alone decides, and Origin is checked (against
+// the request's Host or the origin's host, port included) only when it is
+// absent. With public_hosts, Origin must also name one of them or the
+// origin's host, port included; the request's Host is not trusted.
 func (g *Gate) loginSameSite(r *http.Request) bool {
-	switch r.Header.Get("Sec-Fetch-Site") {
+	sfs := r.Header.Get("Sec-Fetch-Site")
+	switch sfs {
 	case "", "same-origin", "none":
 	default:
 		return false
 	}
 	o := r.Header.Values("Origin")
+	if len(g.opt.LoginHosts) == 0 && sfs != "" {
+		// A page cannot forge Sec-Fetch-Site, and this works behind a
+		// front proxy that rewrites Host (nginx's default), where Origin
+		// names a host this proxy does not know. Without public_hosts
+		// there is no list to defend against DNS rebinding with.
+		return true
+	}
 	if len(o) == 0 {
 		return true
 	}
@@ -344,8 +355,32 @@ func (g *Gate) loginSameSite(r *http.Request) bool {
 	if len(o) != 1 || err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return false // includes "null"
 	}
-	return strings.EqualFold(u.Host, r.Host) ||
-		slices.ContainsFunc(g.loginHosts, func(h string) bool { return strings.EqualFold(u.Hostname(), hostOnly(h)) })
+	// With public_hosts, only those names (and the origin's host) are
+	// this site, even for a same-origin request: a page on a rebinding
+	// name is same-origin with itself, and the request's Host is its own.
+	if len(g.opt.LoginHosts) == 0 && originMatches(u, r.Host) {
+		return true
+	}
+	return slices.ContainsFunc(g.loginHosts, func(h string) bool { return originMatches(u, h) })
+}
+
+// originMatches reports whether an Origin URL names host h ("name" or
+// "name:port"; no port means the scheme's default port). Ports count.
+func originMatches(u *url.URL, h string) bool {
+	port := func(p string) string {
+		if p != "" {
+			return p
+		}
+		if u.Scheme == "https" {
+			return "443"
+		}
+		return "80"
+	}
+	name, p, err := net.SplitHostPort(h)
+	if err != nil {
+		name, p = strings.Trim(h, "[]"), ""
+	}
+	return strings.EqualFold(u.Hostname(), name) && port(u.Port()) == port(p)
 }
 
 // checkLoginPay verifies "<token>[:<preimage>]" for a login invoice and
@@ -354,13 +389,13 @@ func (g *Gate) loginSameSite(r *http.Request) bool {
 // the payer then needs a new invoice (see "Paying instead" in the README).
 // Without a preimage the node is asked, through the shared lookup cache
 // and its limits.
-func (g *Gate) checkLoginPay(cred, resHash, net string, now time.Time) (claims, error) {
+func (g *Gate) checkLoginPay(route *LoginRoute, cred, net string, now time.Time) (claims, error) {
 	token, preimage, hasPre := strings.Cut(strings.TrimSpace(cred), ":")
-	c, err := g.checkLoginClaims(token, "loginpay", resHash, "", net)
+	c, err := g.checkLoginClaims(token, "loginpay", loginResource(route), "", net)
 	if err != nil {
 		return claims{}, err
 	}
-	if c.Level < g.login.Level(c.Acct, net, now) {
+	if g.loginPaidLevel(route, c) < g.login.Level(c.Acct, net, now) {
 		return c, errLoginLevel // c: for the new price (see serveLoginRedeem)
 	}
 	key := loginSpentKey(c.ID)
@@ -381,7 +416,7 @@ func (g *Gate) checkLoginPay(cred, resHash, net string, now time.Time) (claims, 
 			return claims{}, &busyError{http.StatusServiceUnavailable, 2 * time.Second, "cannot ask the node right now; retry shortly, or send the preimage"}
 		case err != nil || !pay.Paid:
 			return claims{}, errUnpaid
-		case pay.ReceivedSat < c.PriceSats:
+		case pay.ReceivedSat < c.PriceSats || pay.RequestedSat != c.PriceSats:
 			return claims{}, errUnderpaid
 		}
 	}
@@ -402,15 +437,35 @@ func (g *Gate) checkLoginPay(cred, resHash, net string, now time.Time) (claims, 
 	return c, nil
 }
 
-// writeStalePayment answers a payment made at a level that has risen
-// since: 409, what happened, and the price of a new invoice now. No
-// refund and no top-up: the strict level rule is what stops payments
-// being stockpiled. The new price is what a challenge from this network
-// for this account would show anyway.
+// loginPaidLevel is the highest level a paid token or pass still covers:
+// the highest whose price now is at most what was paid (c.PriceSats),
+// and never below the level it was priced at. So a payment survives a
+// rise (a site-wide surge, say) as long as it still pays the current
+// price in full: no discount, and nothing gained by paying early, since
+// it is still one attempt, bound to account, network and route. While
+// paying is off, only the level it was priced at counts. Not a payment:
+// its own level.
+func (g *Gate) loginPaidLevel(route *LoginRoute, c claims) int {
+	lvl := c.Level
+	if c.PriceSats <= 0 || g.loginPrice(route, LoginBaseLevel) <= 0 {
+		return lvl
+	}
+	for l := LoginMaxLevel; l > lvl; l-- {
+		if g.loginPrice(route, l) <= c.PriceSats {
+			return l
+		}
+	}
+	return lvl
+}
+
+// writeStalePayment answers a payment that no longer covers the price of
+// the level required now: 409, what happened, and the price of a new
+// invoice. No refund and no top-up. The new price is what a challenge
+// from this network for this account would show anyway.
 func (g *Gate) writeStalePayment(w http.ResponseWriter, route *LoginRoute, acct, net string) {
 	level := g.login.Level(acct, net, g.now())
 	price := g.loginPrice(route, level)
-	msg := "the price went up after a failed login attempt on this account or from this network, so this payment no longer buys an attempt"
+	msg := "the price went up (after failed login attempts on this account, from this network or across the site) to more than this payment, so it no longer buys an attempt"
 	if price > 0 {
 		msg += fmt.Sprintf("; a new invoice costs %d sats", price)
 	}

@@ -151,7 +151,7 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `paused` | Serve protected paths free and create no invoices (dashboard toggle; also honoured in the file / overrides) | `false` |
 | `bot_policies` | Optional per-class treatment (see [Policies](#policies-off-by-default-open-for-discussion)) | `{}` = everyone pays the same |
 | `web_bot_auth_trusted_agents` | Domains whose Web Bot Auth key directories you trust, e.g. `["chatgpt.com"]` (subdomains included). Only those signatures make a request `verified-signed`; see [Web Bot Auth](#web-bot-auth) | `[]` = none |
-| `public_hosts` | Your site's host names, e.g. `["example.com", "www.example.com"]`. Signatures made for any other host are refused. Required with `web_bot_auth_trusted_agents` | `[]` |
+| `public_hosts` | Your site's host names, e.g. `["example.com", "www.example.com"]`. Signatures made for any other host are refused, and the login endpoints accept only these names (and the host of `origin`) in `Origin`, which stops DNS rebinding. Required with `web_bot_auth_trusted_agents` | `[]` |
 | `web_bot_auth_dev_mode` | Accept key directories on `http://`, localhost and any port, and signatures over plain http. **Testing only**; refused with a real Lightning backend | `false` |
 | `admin.key` | Turns on the [admin dashboard](#admin-dashboard), ≥ 32 characters. Better set via `SPIKES402_ADMIN_KEY` | `""` = off |
 | `admin.listen` | Address of the dashboard/API, separate from the proxy | `"127.0.0.1:8404"` |
@@ -728,11 +728,22 @@ once, never access.
   `qr` as a PNG data URI, `price_sats`, `level`, `expires_at`) and a
   `challenge` token. The request must be `Content-Type: application/json`.
   This endpoint, `login-challenge` and `login-redeem` refuse cross-site
-  browser requests: `Sec-Fetch-Site` other than `same-origin` or `none`,
-  or an `Origin` that is not the request's own host, a `public_hosts`
-  name or the host of `origin`. So a hostile page cannot create invoices
-  in a visitor's name or use up their limits. API clients that send
-  neither header are not affected. After paying, `POST /.spikes402/login-redeem` with
+  browser requests, so a hostile page cannot create invoices in a
+  visitor's name or use up their limits:
+  - `Sec-Fetch-Site` other than `same-origin` or `none` is refused.
+    Pages cannot forge this header.
+  - Without `public_hosts`, `Sec-Fetch-Site: same-origin` (or `none`) is
+    enough, also behind a front proxy that rewrites `Host` (nginx's
+    default). `Origin` is checked only when `Sec-Fetch-Site` is absent
+    (older browsers). It must then be the request's own host or the host
+    of `origin`, port included.
+  - With `public_hosts`, the request's `Host` is no longer trusted: an
+    `Origin`, when sent, must be a `public_hosts` name or the host of
+    `origin`, port included, even with `Sec-Fetch-Site: same-origin`.
+    Only this refuses a DNS-rebinding page, whose `Host`, `Origin` and
+    `Sec-Fetch-Site` all look like your site's. Set `public_hosts` if
+    that matters to you.
+  - API clients that send neither header are not affected. After paying, `POST /.spikes402/login-redeem` with
   `Authorization: L402 <challenge>:<preimage>` returns the same one-use
   login cookie a proof gets. Without the preimage, `L402 <challenge>`
   asks the node and returns `202` until the invoice is paid (at most 60
@@ -747,23 +758,30 @@ once, never access.
 - **Same rules as a proof.** The invoice token and the pass are bound to
   the account, the network (/24 or /48), the route and the level, are
   spent in the same spent set (within the login quota), and are refused
-  once the level is higher than the one they were priced at. The
+  once the price of the current level is more than was paid (see below).
+  The
   invoice's payment hash is spent too, so even a node that handed out one
   payment hash twice cannot let one preimage buy two attempts (the
-  paywall does the same). When the node is asked, it must report at least
-  the price received (fees it took on receipt count as paid), or the
-  answer is refused. A preimage alone relies on the node, like every
-  Lightning receiver, refusing to settle an underpaid invoice.
-- **A payment for an old level buys nothing.** If another attempt on the
-  account, or from the payer's network, fails between the invoice and the
-  redeem, the level rises and the paid invoice no longer buys an attempt.
-  There is no refund and no top-up: honouring old payments would let
-  attempts be bought in advance at the lower price. The redeem answers
-  `409` with the reason, the new `level` and the new `price_sats`, and
-  `login.js` shows that message and the new price. Before paying,
-  `login.js` warns that the price holds only if no other attempt fails
-  meanwhile. Invoices expire after 3 minutes (the token is redeemable for
-  one more minute) to keep that window short.
+  paywall does the same). The node refusing to settle an invoice paid
+  below its amount is the main guard, as for every Lightning receiver; a
+  preimage alone relies on it. When the node is asked, it must also
+  report the invoice's amount equal to the price and at least the price
+  received (fees it took on receipt count as paid), or the answer is
+  refused.
+- **A payment that no longer covers the price buys nothing.** If other
+  attempts fail between the invoice and the redeem (on the account, from
+  the payer's network, or across the site in a surge), the level rises.
+  The payment still buys its attempt if the sats paid are at least the
+  price of the level required now, as when the price is already at
+  `max_sats`: no discount, so nothing to gain by buying in advance. The
+  pass is still one-use and bound to the account, network and route, and
+  the same rule holds when it is used. If the sats paid are less, there
+  is no refund and no top-up: honouring them would let attempts be
+  bought in advance at the lower price. The redeem answers `409` with the
+  reason, the new `level` and the new `price_sats`, and `login.js` shows
+  that message and the new price. Before paying, `login.js` warns that
+  the price can rise meanwhile. Invoices expire after 3 minutes (the
+  token is redeemable for one more minute) to keep that window short.
 - **Protecting the node.** Login invoices share the node's limits with
   the paywall: each one counts against `max_invoices_per_minute` (default
   300) and passes the same circuit breaker and timeout. With the default

@@ -240,9 +240,11 @@ func (g *Gate) serveClaim(w http.ResponseWriter, r *http.Request) {
 		g.writeClaim(w, r, http.StatusAccepted, claimBody{Status: "unpaid"})
 		return
 	}
-	if err == nil && pay.Paid && pay.ReceivedSat < c.PriceSats {
-		// The node says less than the price arrived: not paid, whatever the
-		// preimage. (This check predates login payments.)
+	if err == nil && pay.Paid && (pay.ReceivedSat < c.PriceSats || pay.RequestedSat != c.PriceSats) {
+		// The node says this invoice asked for another amount, or less than
+		// the price arrived: not a payment of this token. The node refusing
+		// to settle an underpaid invoice stays the main guard; this catches
+		// a node that did not.
 		g.writeClaim(w, r, http.StatusPaymentRequired, claimBody{Status: "underpaid"})
 		return
 	}

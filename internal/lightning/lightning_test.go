@@ -93,7 +93,7 @@ func TestFakeLookupIncoming(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = f.LookupIncoming(context.Background(), inv.PaymentHash)
-	if err != nil || !got.Paid || hex.EncodeToString(got.Preimage[:]) != preimage || got.ReceivedSat != 10 {
+	if err != nil || !got.Paid || hex.EncodeToString(got.Preimage[:]) != preimage || got.ReceivedSat != 10 || got.RequestedSat != 10 {
 		t.Fatalf("paid: %+v, %v", got, err)
 	}
 	var missing [32]byte
@@ -122,14 +122,14 @@ func TestPhoenixdLookupIncomingPaidAndUnpaid(t *testing.T) {
 			w.Write([]byte(`{"paymentHash":"` + hash + `","isPaid":false,"isExpired":true,"receivedSat":0}`))
 			return
 		}
-		w.Write([]byte(`{"paymentHash":"` + hash + `","isPaid":true,"preimage":"` + pre + `","receivedSat":18,"fees":2500}`))
+		w.Write([]byte(`{"paymentHash":"` + hash + `","isPaid":true,"preimage":"` + pre + `","requestedSat":21,"receivedSat":18,"fees":2500}`))
 	}))
 	defer srv.Close()
 
 	// paid
 	p := &Phoenixd{URL: srv.URL, Password: "secret"}
 	got, err := p.LookupIncoming(context.Background(), sum)
-	if err != nil || !got.Paid || got.ReceivedSat != 21 || got.Preimage != bytes32(preimage) { // 18 + 2.5 fee, rounded up
+	if err != nil || !got.Paid || got.ReceivedSat != 21 || got.RequestedSat != 21 || got.Preimage != bytes32(preimage) { // 18 + 2.5 fee, rounded up
 		t.Fatalf("paid: %+v, %v", got, err)
 	}
 

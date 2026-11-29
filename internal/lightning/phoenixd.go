@@ -133,6 +133,7 @@ func (p *Phoenixd) LookupIncoming(ctx context.Context, paymentHash [32]byte) (In
 		IsExpired   bool   `json:"isExpired"`
 		ReceivedSat int64  `json:"receivedSat"`
 		FeesMsat    int64  `json:"fees"`
+		Requested   int64  `json:"requestedSat"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return IncomingPayment{}, fmt.Errorf("phoenixd: bad response: %w", err)
@@ -143,7 +144,7 @@ func (p *Phoenixd) LookupIncoming(ctx context.Context, paymentHash [32]byte) (In
 	}
 	// receivedSat is net of the fees phoenixd took on receipt (on-the-fly
 	// liquidity, in millisatoshis); the payer paid both.
-	pay := IncomingPayment{Expired: out.IsExpired, ReceivedSat: out.ReceivedSat + (max(out.FeesMsat, 0)+999)/1000}
+	pay := IncomingPayment{Expired: out.IsExpired, ReceivedSat: out.ReceivedSat + (max(out.FeesMsat, 0)+999)/1000, RequestedSat: out.Requested}
 	copy(pay.PaymentHash[:], got)
 	if !out.IsPaid {
 		return pay, nil

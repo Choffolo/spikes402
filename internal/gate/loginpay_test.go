@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -172,6 +173,70 @@ func TestLoginPayStaleAfterPriceRise(t *testing.T) {
 	}
 	if rec := f.do(loginReq("carol", "192.0.2.1", "", rec.Result().Cookies()...)); rec.Code != http.StatusPaymentRequired || f.calls != 1 {
 		t.Fatalf("stale paid pass: %d, %d origin calls", rec.Code, f.calls)
+	}
+}
+
+// A payment that still covers the current price keeps its attempt, whatever
+// raised the level (here a site-wide surge, with the price at its cap); one
+// that no longer does is refused with the new price.
+func TestLoginPayCoversTheCurrentPrice(t *testing.T) {
+	f := newPayFixture(t)
+	f.gate.opt.LoginPrice = &LoginPrice{BaseSats: 10, MaxSats: 20}
+	f.gate.login.surge = [2]int{2, 3}
+	cheap := decodeInvoice(t, f.invoiceFor("carol", "192.0.2.1"))
+	f.attempt(t, "carol", "192.0.2.1") // fails: level 24, 20 sats
+	full := decodeInvoice(t, f.invoiceFor("carol", "192.0.2.1"))
+	if cheap.PriceSats != 10 || full.PriceSats != 20 || full.Level != LoginBaseLevel+1 {
+		t.Fatalf("prices %d, %d at level %d", cheap.PriceSats, full.PriceSats, full.Level)
+	}
+	preCheap, preFull := f.pay(t, cheap), f.pay(t, full)
+	for range 3 {
+		f.gate.login.failed(f.now) // surge: +2 levels, the price stays at its cap
+	}
+	if ch := decodeChallenge(t, f.do(loginReq("carol", "192.0.2.1", ""))); ch.Level != LoginBaseLevel+3 || ch.PriceSats != 20 {
+		t.Fatalf("after the surge: level %d, %d sats", ch.Level, ch.PriceSats)
+	}
+	if rec := f.redeemPaid("L402 "+cheap.Challenge+":"+preCheap, "192.0.2.1"); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "a new invoice costs 20 sats") {
+		t.Fatalf("10 sats for a 20-sat attempt: %d %s", rec.Code, rec.Body)
+	}
+	rec := f.redeemPaid("L402 "+full.Challenge+":"+preFull, "192.0.2.1")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("20 sats for a 20-sat attempt: %d %s", rec.Code, rec.Body)
+	}
+	pass := rec.Result().Cookies()
+	if rec := f.do(loginReq("carol", "192.0.2.1", "", pass...)); rec.Code != http.StatusFound || f.calls != 2 {
+		t.Fatalf("paid pass after the surge: %d, %d origin calls", rec.Code, f.calls)
+	}
+	if rec := f.do(loginReq("carol", "192.0.2.1", "", pass...)); rec.Code != http.StatusPaymentRequired || f.calls != 2 {
+		t.Fatalf("paid pass reused: %d", rec.Code)
+	}
+}
+
+// Polling a paid redeem is held to the claim limit per client, before the
+// token is even read.
+func TestLoginPayRedeemPollsAreLimited(t *testing.T) {
+	f := newPayFixture(t)
+	inv := decodeInvoice(t, f.invoiceFor("alice", "192.0.2.1"))
+	for i := range claimPerMinute {
+		if rec := f.redeemPaid("L402 "+inv.Challenge, "192.0.2.1"); rec.Code != http.StatusAccepted {
+			t.Fatalf("poll %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	rec := f.redeemPaid("L402 "+inv.Challenge, "192.0.2.1")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("poll over the limit: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.redeemPaid("L402 garbage", "192.0.2.1"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("junk token over the limit: %d", rec.Code)
+	}
+	// Paying does not lift it; the next minute does.
+	pre := f.pay(t, inv)
+	if rec := f.redeemPaid("L402 "+inv.Challenge+":"+pre, "192.0.2.1"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("paid, over the limit: %d", rec.Code)
+	}
+	f.now = f.now.Add(time.Minute)
+	if rec := f.redeemPaid("L402 "+inv.Challenge+":"+pre, "192.0.2.1"); rec.Code != http.StatusNoContent {
+		t.Fatalf("paid, next minute: %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -382,63 +447,102 @@ func TestLoginPay503RevealsNoReason(t *testing.T) {
 }
 
 // A hostile page must not create invoices (or challenges, or redeem) in a
-// visitor's browser: simple cross-site POSTs, foreign Origins and
-// cross-site or same-site fetches are refused.
+// visitor's browser, while the site's own pages keep working, also behind
+// a front proxy that rewrites Host (nginx's default) and with no
+// public_hosts. With public_hosts, only those names (and the origin's
+// host) are this site: a DNS-rebinding page is refused.
 func TestLoginPayCrossSite(t *testing.T) {
-	f := newPayFixture(t)
-	f.gate.loginHosts = []string{"example.com", "127.0.0.1:8080"}
-	req := func(path, ct string, h map[string]string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"method":"POST","path":"/login","username":"alice"}`))
-		r.Host = "proxy.internal:8402"
-		r.RemoteAddr = "192.0.2.1:1"
-		if ct != "" {
-			r.Header.Set("Content-Type", ct)
-		}
-		for k, v := range h {
-			r.Header.Set(k, v)
-		}
-		return f.do(r)
-	}
-	for name, c := range map[string]struct {
+	type tc struct {
 		ct   string
 		h    map[string]string
 		want int
-	}{
-		"text/plain":            {"text/plain", nil, http.StatusUnsupportedMediaType},
-		"form":                  {"application/x-www-form-urlencoded", nil, http.StatusUnsupportedMediaType},
-		"no Content-Type":       {"", nil, http.StatusUnsupportedMediaType},
-		"cross-site fetch":      {"application/json", map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
-		"same-site fetch":       {"application/json", map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
-		"foreign Origin":        {"application/json", map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
-		"null Origin":           {"application/json", map[string]string{"Origin": "null"}, http.StatusForbidden},
-		"lookalike Origin":      {"application/json", map[string]string{"Origin": "https://example.com.evil.example"}, http.StatusForbidden},
-		"API client":            {"application/json", nil, http.StatusOK},
-		"same-origin fetch":     {"application/json; charset=utf-8", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "http://proxy.internal:8402"}, http.StatusOK},
-		"public host Origin":    {"application/json", map[string]string{"Origin": "https://example.com"}, http.StatusOK},
-		"origin host as Origin": {"application/json", map[string]string{"Origin": "http://127.0.0.1:8080"}, http.StatusOK},
-	} {
-		f.gate.loginPay = newLoginInvoices(LoginInvoiceLimits{100, 100, 100, 100, 100})
-		if rec := req(LoginInvoicePath, c.ct, c.h); rec.Code != c.want {
-			t.Errorf("invoice, %s: got %d, want %d: %s", name, rec.Code, c.want, rec.Body)
+	}
+	run := func(t *testing.T, public []string, host string, cases map[string]tc) {
+		t.Helper()
+		f := newPayFixture(t)
+		f.gate.opt.LoginHosts = public
+		f.gate.loginHosts = append(slices.Clone(public), "127.0.0.1:8080") // origin "http://127.0.0.1:8080"
+		for name, c := range cases {
+			for _, p := range []string{LoginInvoicePath, LoginChallengePath} {
+				f.gate.loginPay = newLoginInvoices(LoginInvoiceLimits{100, 100, 100, 100, 100})
+				r := httptest.NewRequest(http.MethodPost, p, strings.NewReader(`{"method":"POST","path":"/login","username":"alice"}`))
+				r.Host, r.RemoteAddr = host, "192.0.2.1:1"
+				if c.ct != "" {
+					r.Header.Set("Content-Type", c.ct)
+				}
+				for k, v := range c.h {
+					r.Header.Set(k, v)
+				}
+				want := c.want
+				if p == LoginChallengePath && want == http.StatusUnsupportedMediaType {
+					want = http.StatusOK // the challenge's API stays as it was
+				}
+				if rec := f.do(r); rec.Code != want {
+					t.Errorf("%s, %s: got %d, want %d: %s", p, name, rec.Code, want, rec.Body)
+				}
+			}
+		}
+		r := httptest.NewRequest(http.MethodPost, LoginRedeemPath, nil)
+		r.Host, r.RemoteAddr = host, "192.0.2.1:1"
+		r.Header.Set("Authorization", "L402 x:y")
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		r.Header.Set("Origin", "https://evil.example")
+		if rec := f.do(r); rec.Code != http.StatusForbidden {
+			t.Errorf("redeem cross-site: got %d", rec.Code)
 		}
 	}
-	evil := map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site", "Authorization": "L402 x:y"}
-	for _, p := range []string{LoginChallengePath, LoginRedeemPath} {
-		if rec := req(p, "application/json", evil); rec.Code != http.StatusForbidden {
-			t.Errorf("%s cross-site: got %d", p, rec.Code)
-		}
+	js := "application/json"
+	sameOrigin := func(origin string) map[string]string {
+		return map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": origin}
 	}
-	if rec := req(LoginChallengePath, "text/plain", map[string]string{"Sec-Fetch-Site": "same-origin"}); rec.Code != http.StatusOK {
-		t.Errorf("same-origin challenge: got %d", rec.Code) // the challenge's API stays as it was
-	}
+	t.Run("no public_hosts, behind a Host-rewriting proxy", func(t *testing.T) {
+		run(t, nil, "127.0.0.1:8402", map[string]tc{
+			"browser, same-origin":     {js, sameOrigin("https://example.com"), http.StatusOK},
+			"browser, charset":         {js + "; charset=utf-8", sameOrigin("https://example.com"), http.StatusOK},
+			"API client":               {js, nil, http.StatusOK},
+			"text/plain":               {"text/plain", nil, http.StatusUnsupportedMediaType},
+			"form":                     {"application/x-www-form-urlencoded", nil, http.StatusUnsupportedMediaType},
+			"no Content-Type":          {"", nil, http.StatusUnsupportedMediaType},
+			"cross-site":               {js, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, http.StatusForbidden},
+			"same-site":                {js, map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "https://sub.example.com"}, http.StatusForbidden},
+			"old browser, own Host":    {js, map[string]string{"Origin": "http://127.0.0.1:8402"}, http.StatusOK},
+			"old browser, origin host": {js, map[string]string{"Origin": "http://127.0.0.1:8080"}, http.StatusOK},
+			"old browser, other port":  {js, map[string]string{"Origin": "http://127.0.0.1:4444"}, http.StatusForbidden},
+			"old browser, foreign":     {js, map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
+			"old browser, null":        {js, map[string]string{"Origin": "null"}, http.StatusForbidden},
+			"old browser, lookalike":   {js, map[string]string{"Origin": "http://127.0.0.1:8402.evil.example"}, http.StatusForbidden},
+		})
+	})
+	t.Run("public_hosts", func(t *testing.T) {
+		run(t, []string{"example.com"}, "example.com", map[string]tc{
+			"browser, same-origin": {js, sameOrigin("https://example.com"), http.StatusOK},
+			"browser, origin host": {js, sameOrigin("http://127.0.0.1:8080"), http.StatusOK},
+			"API client":           {js, nil, http.StatusOK},
+			"DNS rebinding":        {js, sameOrigin("https://evil.example"), http.StatusForbidden},
+			"other port":           {js, sameOrigin("https://example.com:4444"), http.StatusForbidden},
+			"http, not https":      {js, map[string]string{"Origin": "http://example.com:443"}, http.StatusForbidden},
+			"lookalike":            {js, map[string]string{"Origin": "https://example.com.evil.example"}, http.StatusForbidden},
+			"cross-site":           {js, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://example.com"}, http.StatusForbidden},
+		})
+		// The request's Host is not trusted once public_hosts is set.
+		run(t, []string{"example.com"}, "evil.example", map[string]tc{
+			"DNS rebinding, own Host": {js, sameOrigin("https://evil.example"), http.StatusForbidden},
+			"old browser, own Host":   {js, map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
+		})
+	})
 }
 
-// underpayingNode reports every paid invoice as paid with one sat less.
-type underpayingNode struct{ *lightning.Fake }
+// misreportingNode reports every invoice with its received and requested
+// amounts shifted by the given sats (underpaid, or for another amount).
+type misreportingNode struct {
+	*lightning.Fake
+	received, requested int64
+}
 
-func (u underpayingNode) LookupIncoming(ctx context.Context, h [32]byte) (lightning.IncomingPayment, error) {
-	p, err := u.Fake.LookupIncoming(ctx, h)
-	p.ReceivedSat--
+func (m misreportingNode) LookupIncoming(ctx context.Context, h [32]byte) (lightning.IncomingPayment, error) {
+	p, err := m.Fake.LookupIncoming(ctx, h)
+	p.ReceivedSat += m.received
+	p.RequestedSat += m.requested
 	return p, err
 }
 
@@ -460,11 +564,20 @@ func (s *sameHashNode) CreateInvoice(ctx context.Context, sat int64, memo string
 func TestLoginPayUnderpaidAndRepeatedHash(t *testing.T) {
 	f := newPayFixture(t)
 	fake := f.gate.opt.Lightning.(*lightning.Fake)
-	f.gate.invoices.lookup = underpayingNode{fake}
-	inv := decodeInvoice(t, f.invoiceFor("alice", "192.0.2.1"))
-	pre := f.pay(t, inv)
-	if rec := f.redeemPaid("L402 "+inv.Challenge, "192.0.2.1"); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "less than the price") {
-		t.Fatalf("underpaid lookup: %d %s", rec.Code, rec.Body)
+	var pre string
+	for name, node := range map[string]misreportingNode{
+		"underpaid":                {fake, -1, 0},
+		"other requested amount":   {fake, 0, -9},
+		"overpaid, other amount":   {fake, 5, 5},
+		"amountless invoice, paid": {fake, 0, -10},
+	} {
+		f.gate.invoices.lookup = node
+		inv := decodeInvoice(t, f.invoiceFor("alice", "192.0.2.1"))
+		pre = f.pay(t, inv)
+		if rec := f.redeemPaid("L402 "+inv.Challenge, "192.0.2.1"); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "paid in full at the price") {
+			t.Fatalf("%s lookup: %d %s", name, rec.Code, rec.Body)
+		}
+		f.now = f.now.Add(loginInvoiceTTL + time.Minute) // past the open and per-minute limits
 	}
 	f.gate.invoices.lookup = fake
 

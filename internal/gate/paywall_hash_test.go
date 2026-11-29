@@ -31,13 +31,20 @@ func TestPaywallRepeatedHashAndUnderpaid(t *testing.T) {
 		t.Fatalf("same hash, claim for the second page: %d %+v", code, body)
 	}
 
-	f = newFixture(t)
-	f.gate.invoices.lookup = underpayingNode{f.ln}
-	ch := f.challenge(t, "/premium/a")
-	f.pay(t, ch)
-	for _, redeem := range []string{"", redeemCookie} {
-		if code, body := claimStatus(t, f.claim(ch.L402.Token, redeem)); code != http.StatusPaymentRequired || body.Status != "underpaid" || body.Preimage != "" {
-			t.Fatalf("underpaid claim (%q): %d %+v", redeem, code, body)
+	for name, node := range map[string]misreportingNode{
+		"underpaid":              {received: -1},
+		"other requested amount": {requested: -1},
+		"overpaid, other amount": {received: 5, requested: 5},
+	} {
+		f = newFixture(t)
+		node.Fake = f.ln
+		f.gate.invoices.lookup = node
+		ch := f.challenge(t, "/premium/a")
+		f.pay(t, ch)
+		for _, redeem := range []string{"", redeemCookie} {
+			if code, body := claimStatus(t, f.claim(ch.L402.Token, redeem)); code != http.StatusPaymentRequired || body.Status != "underpaid" || body.Preimage != "" {
+				t.Fatalf("%s claim (%q): %d %+v", name, redeem, code, body)
+			}
 		}
 	}
 }

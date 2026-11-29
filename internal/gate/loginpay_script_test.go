@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,11 +22,20 @@ import (
 // and the page must then submit the form holding a login pass. In
 // "stale", a failure raises the level before the wallet pays: the page
 // must not submit, and must say why and show the new price.
+//
+// Nothing waits on the wall clock: the page's slow timers (its 2.5 s poll)
+// are held and run only when the harness flushes them, and the gate's
+// clock moves only when the harness pays.
 const loginPayHarness = `
 const [src, base, mode] = [require("fs").readFileSync(process.argv[2], "utf8"), process.argv[3], process.argv[4]];
 const out = {};
+const slow = [];
+const pageSetTimeout = (f, ms, ...a) => (ms >= 1000 ? slow.push(() => f(...a)) : setTimeout(f, ms, ...a));
+const flush = () => slow.splice(0).forEach((f) => f());
 const realFetch = fetch;
+let redeems = 0;
 globalThis.fetch = async (u, o) => {
+  if (u.endsWith("login-redeem")) redeems++;
   const r = await realFetch(base + u, o);
   if (u.endsWith("login-redeem") && r.status === 204) out.cookie = r.headers.get("set-cookie");
   return r;
@@ -49,10 +59,10 @@ globalThis.document = { currentScript: { getAttribute: (k) => (k === "data-field
 globalThis.Worker = class { postMessage() {} terminate() {} };
 globalThis.HTMLFormElement = function () {};
 if (mode !== "poll") window.webln = { enable: async () => {}, sendPayment: async (inv) => ({ preimage: await payFake(inv) }) };
-const until = (f) => new Promise((ok, no) => { const t0 = Date.now(); (function w() { const v = f(); if (v) ok(v); else if (Date.now() - t0 > 15000) no(new Error("timeout")); else setTimeout(w, 20); })(); });
+const until = (f) => new Promise((ok, no) => { const t0 = Date.now(); (function w() { const v = f(); if (v) ok(v); else if (Date.now() - t0 > 15000) no(new Error("timeout")); else setTimeout(w, 5); })(); });
 setTimeout(() => { console.log(JSON.stringify({ error: "timeout", ...out, status: form.children[0].textContent })); process.exit(1); }, 20000);
 (async () => {
-  new Function(src)();
+  new Function("setTimeout", src)(pageSetTimeout);
   input.listeners.blur[0]();
   const btn = await until(() => !form.children[1].hidden && form.children[1]);
   out.payText = btn.textContent;
@@ -60,10 +70,15 @@ setTimeout(() => { console.log(JSON.stringify({ error: "timeout", ...out, status
   const box = form.children[2];
   const code = await until(() => find(box, "code"));
   out.qr = find(box, "img").src.slice(0, 22);
-  out.warned = /holds only if no other login attempt/.test(find(box, "p").textContent);
+  out.warned = /the price can rise above what you pay/.test(find(box, "p").textContent);
   if (mode === "stale") await realFetch(base + "/raise", { method: "POST" });
   if (mode !== "poll") (await until(() => find(box, "button"))).click();
-  else await payFake(code.textContent);
+  else {
+    await until(() => slow.length); // the page asked once and was told "unpaid"
+    out.pollsBeforePaying = redeems;
+    await payFake(code.textContent);
+    flush(); // its next poll
+  }
   if (mode === "stale") {
     out.status = await until(() => /new invoice/.test(form.children[0].textContent) && form.children[0].textContent);
     out.payText = form.children[1].textContent;
@@ -93,22 +108,34 @@ func TestLoginPayScript(t *testing.T) {
 	for _, mode := range []string{"webln", "poll", "stale"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newPayFixture(t)
-			f.gate.now = time.Now // the page polls in real time
+			var mu sync.Mutex // the server's goroutines read the clock
+			now := time.Now()
+			f.gate.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 			mux := http.NewServeMux()
-			mux.Handle("/pay", f.gate.opt.Lightning.(*lightning.Fake).PayHandler())
+			pay := f.gate.opt.Lightning.(*lightning.Fake).PayHandler()
+			mux.HandleFunc("/pay", func(w http.ResponseWriter, r *http.Request) {
+				pay.ServeHTTP(w, r)
+				mu.Lock()
+				now = now.Add(lookupUnpaidTTL + time.Millisecond) // past the cached "unpaid"
+				mu.Unlock()
+			})
 			mux.HandleFunc("/raise", func(http.ResponseWriter, *http.Request) {
-				f.gate.login.admit(f.gate.loginAccount("alice"), f.gate.loginNetwork(loginReq("alice", "127.0.0.1", "")), LoginMaxLevel, time.Now())
+				f.gate.login.admit(f.gate.loginAccount("alice"), f.gate.loginNetwork(loginReq("alice", "127.0.0.1", "")), LoginMaxLevel, f.gate.now())
 			})
 			mux.Handle("/", f.gate)
 			srv := httptest.NewServer(mux)
 			defer srv.Close()
-			raw, err := exec.Command(node, h, js, srv.URL, mode).Output()
+			var stderr strings.Builder
+			cmd := exec.Command(node, h, js, srv.URL, mode)
+			cmd.Stderr = &stderr
+			raw, err := cmd.Output()
 			var got struct {
 				Error, PayText, QR, Cookie, Status string
 				Submitted, Warned                  bool
+				PollsBeforePaying                  int
 			}
 			if err2 := json.Unmarshal(raw, &got); err != nil || err2 != nil || got.Error != "" {
-				t.Fatalf("node: %v %s", err, raw)
+				t.Fatalf("node: %v %s %s", err, raw, stderr.String())
 			}
 			if mode == "stale" {
 				if got.Submitted || got.Cookie != "" || !got.Warned || got.PayText != "Pay 20 sats instead" ||
@@ -116,6 +143,9 @@ func TestLoginPayScript(t *testing.T) {
 					t.Fatalf("stale page: %+v", got)
 				}
 				return
+			}
+			if mode == "poll" && got.PollsBeforePaying != 1 {
+				t.Fatalf("the page polled %d times before the payment, want 1", got.PollsBeforePaying)
 			}
 			if got.PayText != "Pay 10 sats instead" || got.QR != "data:image/png;base64," || !got.Submitted || !got.Warned {
 				t.Fatalf("page: %+v", got)

@@ -132,8 +132,8 @@
         text.style.wordBreak = "break-all";
         var note = document.createElement("p");
         note.textContent = "Pay " + inv.price_sats + " sats to try this login once. The password must still be right. " +
-          "Warning: this price holds only if no other login attempt on this account, or from your network, fails before you pay. " +
-          "If one does, this payment buys nothing and is not refunded.";
+          "Warning: if other login attempts fail before you log in (on this account, from your network or across the site), " +
+          "the price can rise above what you pay. This payment then buys nothing and is not refunded.";
         payBox.append(note, link, text);
         var redeem = function (auth) {
           return fetch("/.spikes402/login-redeem", { method: "POST", headers: { Authorization: auth }, credentials: "same-origin", cache: "no-store" });
@@ -145,7 +145,7 @@
           if (r.status !== 204) {
             r.json().catch(function () { return {}; }).then(function (b) {
               if (payJob !== mine) return;
-              if (r.status === 409 && b.error) { // the level rose: this payment buys nothing
+              if (r.status === 409 && b.error) { // the price rose above this payment: it buys nothing
                 payBox.hidden = true;
                 offerPay({ pay_instead: b.price_sats > 0, price_sats: b.price_sats });
                 status.textContent = b.error.charAt(0).toUpperCase() + b.error.slice(1) + ".";

@@ -111,6 +111,7 @@ func (f *Fake) LookupIncoming(_ context.Context, paymentHash [32]byte) (Incoming
 	if inv.paid {
 		copy(out.Preimage[:], inv.preimage)
 		out.ReceivedSat = inv.amount
+		out.RequestedSat = inv.amount
 		out.Expired = false
 	}
 	return out, nil

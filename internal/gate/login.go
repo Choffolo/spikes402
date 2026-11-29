@@ -623,7 +623,7 @@ func (g *Gate) serveLoginRedeem(w http.ResponseWriter, r *http.Request) {
 	net := g.loginNetwork(r)
 	var c claims
 	if paid {
-		c, err = g.checkLoginPay(cred, c0.Resource, net, g.now())
+		c, err = g.checkLoginPay(route, cred, net, g.now())
 		if errors.Is(err, errUnpaid) {
 			w.Header().Set("Retry-After", "2")
 			g.writeClaim(w, r, http.StatusAccepted, claimBody{Status: "unpaid"})
@@ -649,7 +649,7 @@ func (g *Gate) serveLoginRedeem(w http.ResponseWriter, r *http.Request) {
 	id := make([]byte, 16)
 	rand.Read(id)
 	pass, err := g.sign.sign(claims{ID: hex.EncodeToString(id), Resource: c.Resource, Expires: g.now().Add(loginPassTTL).Unix(),
-		Kind: "loginpass", Acct: c.Acct, Net: c.Net, Level: c.Level})
+		Kind: "loginpass", Acct: c.Acct, Net: c.Net, Level: c.Level, PriceSats: c.PriceSats})
 	if err != nil {
 		http.Error(w, "internal error", http.StatusServiceUnavailable)
 		return
@@ -714,7 +714,8 @@ func (g *Gate) serveLogin(w http.ResponseWriter, r *http.Request, route *LoginRo
 		return
 	}
 	if err == nil {
-		if _, ok := g.login.admit(acct, net, c.Level, g.now()); !ok {
+		// A paid pass covers every level whose price it paid in full.
+		if _, ok := g.login.admit(acct, net, g.loginPaidLevel(route, c), g.now()); !ok {
 			err = errLoginLevel
 		}
 	}
