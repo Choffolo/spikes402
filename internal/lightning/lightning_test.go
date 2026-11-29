@@ -107,6 +107,7 @@ func TestPhoenixdLookupIncomingPaidAndUnpaid(t *testing.T) {
 	sum := sha256.Sum256(preimage)
 	hash := hex.EncodeToString(sum[:])
 	pre := hex.EncodeToString(preimage)
+	old := false
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pass, ok := r.BasicAuth()
@@ -122,6 +123,10 @@ func TestPhoenixdLookupIncomingPaidAndUnpaid(t *testing.T) {
 			w.Write([]byte(`{"paymentHash":"` + hash + `","isPaid":false,"isExpired":true,"receivedSat":0}`))
 			return
 		}
+		if old { // phoenixd before 0.6.1: no requestedSat
+			w.Write([]byte(`{"paymentHash":"` + hash + `","isPaid":true,"preimage":"` + pre + `","receivedSat":21}`))
+			return
+		}
 		w.Write([]byte(`{"paymentHash":"` + hash + `","isPaid":true,"preimage":"` + pre + `","requestedSat":21,"receivedSat":18,"fees":2500}`))
 	}))
 	defer srv.Close()
@@ -132,6 +137,11 @@ func TestPhoenixdLookupIncomingPaidAndUnpaid(t *testing.T) {
 	if err != nil || !got.Paid || got.ReceivedSat != 21 || got.RequestedSat != 21 || got.Preimage != bytes32(preimage) { // 18 + 2.5 fee, rounded up
 		t.Fatalf("paid: %+v, %v", got, err)
 	}
+	old = true
+	if got, err := p.LookupIncoming(context.Background(), sum); err != nil || !got.Paid || got.ReceivedSat != 21 || got.RequestedSat != 0 {
+		t.Fatalf("paid, no requestedSat: %+v, %v", got, err)
+	}
+	old = false
 
 	var missing [32]byte
 	if _, err := p.LookupIncoming(context.Background(), missing); err != ErrNotFound {

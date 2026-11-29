@@ -524,6 +524,19 @@ func TestLoginPayCrossSite(t *testing.T) {
 			"lookalike":            {js, map[string]string{"Origin": "https://example.com.evil.example"}, http.StatusForbidden},
 			"cross-site":           {js, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://example.com"}, http.StatusForbidden},
 		})
+		// A site on a non-default port lists it; an entry without a port
+		// means the default port of Origin's scheme only.
+		run(t, []string{"example.com:8443", "[2001:db8::1]:8443", "www.example.com"}, "example.com:8443", map[string]tc{
+			"listed port":            {js, sameOrigin("https://example.com:8443"), http.StatusOK},
+			"listed port, IPv6":      {js, sameOrigin("https://[2001:db8::1]:8443"), http.StatusOK},
+			"default port, no entry": {js, sameOrigin("https://example.com"), http.StatusForbidden},
+			"other port":             {js, sameOrigin("https://example.com:4444"), http.StatusForbidden},
+			"IPv6, other port":       {js, sameOrigin("https://[2001:db8::1]"), http.StatusForbidden},
+			"no port, https":         {js, sameOrigin("https://www.example.com"), http.StatusOK},
+			"no port, http":          {js, sameOrigin("http://www.example.com"), http.StatusOK},
+			"no port, explicit 8443": {js, sameOrigin("https://www.example.com:8443"), http.StatusForbidden},
+			"no port, 80 on https":   {js, sameOrigin("https://www.example.com:80"), http.StatusForbidden},
+		})
 		// The request's Host is not trusted once public_hosts is set.
 		run(t, []string{"example.com"}, "evil.example", map[string]tc{
 			"DNS rebinding, own Host": {js, sameOrigin("https://evil.example"), http.StatusForbidden},
@@ -533,16 +546,21 @@ func TestLoginPayCrossSite(t *testing.T) {
 }
 
 // misreportingNode reports every invoice with its received and requested
-// amounts shifted by the given sats (underpaid, or for another amount).
+// amounts shifted by the given sats (underpaid, or for another amount),
+// or without the requested amount, like phoenixd before 0.6.1.
 type misreportingNode struct {
 	*lightning.Fake
 	received, requested int64
+	noRequested         bool
 }
 
 func (m misreportingNode) LookupIncoming(ctx context.Context, h [32]byte) (lightning.IncomingPayment, error) {
 	p, err := m.Fake.LookupIncoming(ctx, h)
 	p.ReceivedSat += m.received
 	p.RequestedSat += m.requested
+	if m.noRequested {
+		p.RequestedSat = 0
+	}
 	return p, err
 }
 
@@ -566,10 +584,10 @@ func TestLoginPayUnderpaidAndRepeatedHash(t *testing.T) {
 	fake := f.gate.opt.Lightning.(*lightning.Fake)
 	var pre string
 	for name, node := range map[string]misreportingNode{
-		"underpaid":                {fake, -1, 0},
-		"other requested amount":   {fake, 0, -9},
-		"overpaid, other amount":   {fake, 5, 5},
-		"amountless invoice, paid": {fake, 0, -10},
+		"underpaid":                      {fake, -1, 0, false},
+		"other requested amount":         {fake, 0, -9, false},
+		"overpaid, other amount":         {fake, 5, 5, false},
+		"no requested amount, underpaid": {fake, -1, 0, true},
 	} {
 		f.gate.invoices.lookup = node
 		inv := decodeInvoice(t, f.invoiceFor("alice", "192.0.2.1"))
@@ -578,6 +596,14 @@ func TestLoginPayUnderpaidAndRepeatedHash(t *testing.T) {
 			t.Fatalf("%s lookup: %d %s", name, rec.Code, rec.Body)
 		}
 		f.now = f.now.Add(loginInvoiceTTL + time.Minute) // past the open and per-minute limits
+	}
+	// A node that does not report the requested amount (phoenixd before
+	// 0.6.1): the received amount alone decides.
+	f.gate.invoices.lookup = misreportingNode{Fake: fake, noRequested: true}
+	inv := decodeInvoice(t, f.invoiceFor("alice", "192.0.2.1"))
+	f.pay(t, inv)
+	if rec := f.redeemPaid("L402 "+inv.Challenge, "192.0.2.1"); rec.Code != http.StatusNoContent {
+		t.Fatalf("no requested amount, paid in full: %d %s", rec.Code, rec.Body)
 	}
 	f.gate.invoices.lookup = fake
 

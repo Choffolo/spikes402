@@ -240,11 +240,11 @@ func (g *Gate) serveClaim(w http.ResponseWriter, r *http.Request) {
 		g.writeClaim(w, r, http.StatusAccepted, claimBody{Status: "unpaid"})
 		return
 	}
-	if err == nil && pay.Paid && (pay.ReceivedSat < c.PriceSats || pay.RequestedSat != c.PriceSats) {
-		// The node says this invoice asked for another amount, or less than
-		// the price arrived: not a payment of this token. The node refusing
-		// to settle an underpaid invoice stays the main guard; this catches
-		// a node that did not.
+	if err == nil && pay.Paid && (pay.ReceivedSat < c.PriceSats || !amountMatches(pay, c.PriceSats)) {
+		// Less than the price arrived, or the node says this invoice asked
+		// for another amount: not a payment of this token. The node
+		// refusing to settle an underpaid invoice stays the main guard;
+		// this catches a node that did not.
 		g.writeClaim(w, r, http.StatusPaymentRequired, claimBody{Status: "underpaid"})
 		return
 	}
@@ -305,4 +305,11 @@ func itoaWait(d time.Duration) string {
 		n = 1
 	}
 	return strconv.Itoa(n)
+}
+
+// amountMatches reports whether the invoice's amount, as the node recorded
+// it, is the price. A node that does not report it (RequestedSat 0, as
+// phoenixd before 0.6.1) passes: received >= price still applies.
+func amountMatches(pay lightning.IncomingPayment, price int64) bool {
+	return pay.RequestedSat == 0 || pay.RequestedSat == price
 }

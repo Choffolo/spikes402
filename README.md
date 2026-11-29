@@ -151,7 +151,7 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `paused` | Serve protected paths free and create no invoices (dashboard toggle; also honoured in the file / overrides) | `false` |
 | `bot_policies` | Optional per-class treatment (see [Policies](#policies-off-by-default-open-for-discussion)) | `{}` = everyone pays the same |
 | `web_bot_auth_trusted_agents` | Domains whose Web Bot Auth key directories you trust, e.g. `["chatgpt.com"]` (subdomains included). Only those signatures make a request `verified-signed`; see [Web Bot Auth](#web-bot-auth) | `[]` = none |
-| `public_hosts` | Your site's host names, e.g. `["example.com", "www.example.com"]`. Signatures made for any other host are refused, and the login endpoints accept only these names (and the host of `origin`) in `Origin`, which stops DNS rebinding. Required with `web_bot_auth_trusted_agents` | `[]` |
+| `public_hosts` | Your site's host names, e.g. `["example.com", "www.example.com"]`, each with a port if the site is not on the default one (`"example.com:8443"`; IPv6 in brackets, `"[2001:db8::1]:8443"`). Signatures made for any other host are refused, and the login endpoints accept only these names (and the host of `origin`) in `Origin`, which stops DNS rebinding. Signatures and `preserve_host` compare names only. Required with `web_bot_auth_trusted_agents` | `[]` |
 | `web_bot_auth_dev_mode` | Accept key directories on `http://`, localhost and any port, and signatures over plain http. **Testing only**; refused with a real Lightning backend | `false` |
 | `admin.key` | Turns on the [admin dashboard](#admin-dashboard), ≥ 32 characters. Better set via `SPIKES402_ADMIN_KEY` | `""` = off |
 | `admin.listen` | Address of the dashboard/API, separate from the proxy | `"127.0.0.1:8404"` |
@@ -738,12 +738,18 @@ once, never access.
     (older browsers). It must then be the request's own host or the host
     of `origin`, port included.
   - With `public_hosts`, the request's `Host` is no longer trusted: an
-    `Origin`, when sent, must be a `public_hosts` name or the host of
-    `origin`, port included, even with `Sec-Fetch-Site: same-origin`.
+    `Origin`, when sent, must be a `public_hosts` entry or the host of
+    `origin`, even with `Sec-Fetch-Site: same-origin`. An entry with a
+    port (`example.com:8443`) matches that port exactly; one without
+    matches only the default port of `Origin`'s scheme (443 for https,
+    80 for http). A site on a non-default port must list it with that
+    port.
     Only this refuses a DNS-rebinding page, whose `Host`, `Origin` and
     `Sec-Fetch-Site` all look like your site's. Set `public_hosts` if
     that matters to you.
-  - API clients that send neither header are not affected. After paying, `POST /.spikes402/login-redeem` with
+  - API clients that send neither header are not affected.
+
+  After paying, `POST /.spikes402/login-redeem` with
   `Authorization: L402 <challenge>:<preimage>` returns the same one-use
   login cookie a proof gets. Without the preimage, `L402 <challenge>`
   asks the node and returns `202` until the invoice is paid (at most 60
@@ -765,9 +771,12 @@ once, never access.
   paywall does the same). The node refusing to settle an invoice paid
   below its amount is the main guard, as for every Lightning receiver; a
   preimage alone relies on it. When the node is asked, it must also
-  report the invoice's amount equal to the price and at least the price
-  received (fees it took on receipt count as paid), or the answer is
-  refused.
+  report at least the price received (fees it took on receipt count as
+  paid) and, if it reports the invoice's amount, that amount equal to the
+  price; otherwise the answer is refused. phoenixd reports the amount
+  (`requestedSat`) from 0.6.1 on; with older versions only the received
+  amount is checked. The paywall's own invoices are checked the same
+  way.
 - **A payment that no longer covers the price buys nothing.** If other
   attempts fail between the invoice and the redeem (on the account, from
   the payer's network, or across the site in a surge), the level rises.
@@ -1272,6 +1281,10 @@ non-custodial Lightning node by ACINQ. Your keys stay on your server.
 phoenixd gets inbound liquidity automatically; the first payments it
 receives pay for opening its channel, so small amounts may not show up in
 your balance straight away. Read phoenixd's docs on fees before going live.
+Use phoenixd 0.6.1 or later for the stricter payment check: from that
+version it reports each invoice's amount, which Spikes402 then requires to
+equal the price (older versions work, with only the received amount
+checked).
 
 To run the proxy and phoenixd with Docker, see [Deploying Spikes402](docs/deploy.md).
 Published images are at `ghcr.io/choffolo/spikes402` (linux/amd64 and linux/arm64):

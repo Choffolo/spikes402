@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -105,7 +106,8 @@ type Config struct {
 	// "verified-signed" if its key directory is hosted on one of these
 	// domains (or a subdomain); otherwise the request counts as unknown.
 	WebBotAuthTrustedAgents []string `json:"web_bot_auth_trusted_agents"`
-	// PublicHosts are this site's host names. Signatures made for any
+	// PublicHosts are this site's host names, each optionally with a port
+	// ("example.com:8443", "[2001:db8::1]:8443"). Signatures made for any
 	// other host are refused, so they cannot be relayed from another site.
 	PublicHosts []string `json:"public_hosts"`
 
@@ -256,7 +258,7 @@ func (c *Config) complete() error {
 	if err := checkHosts("web_bot_auth_trusted_agents", c.WebBotAuthTrustedAgents); err != nil {
 		return err
 	}
-	if err := checkHosts("public_hosts", c.PublicHosts); err != nil {
+	if err := checkPublicHosts(c.PublicHosts); err != nil {
 		return err
 	}
 	if len(c.WebBotAuthTrustedAgents) > 0 && len(c.PublicHosts) == 0 {
@@ -470,6 +472,70 @@ func IsLoopback(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// checkPublicHosts validates and normalizes public_hosts: a host name
+// ("example.com"), an IPv4 address or an IPv6 address in brackets, each
+// with an optional port ("example.com:8443", "[2001:db8::1]:8443").
+func checkPublicHosts(list []string) error {
+	for i, h := range list {
+		n, ok := normalizeHostPort(h)
+		if !ok {
+			return fmt.Errorf(`public_hosts: %q is not a host name (write e.g. "example.com" or "example.com:8443", without https://; IPv6 in brackets)`, h)
+		}
+		list[i] = n
+	}
+	return nil
+}
+
+func normalizeHostPort(h string) (string, bool) {
+	h = strings.ToLower(strings.TrimSpace(h))
+	name, port := h, ""
+	bracket := strings.HasPrefix(h, "[")
+	switch {
+	case bracket && strings.HasSuffix(h, "]"):
+		name = h[1 : len(h)-1]
+	case bracket || strings.Count(h, ":") == 1:
+		n, p, err := net.SplitHostPort(h)
+		if err != nil || p == "" {
+			return "", false
+		}
+		name, port = n, p
+	case strings.Contains(h, ":"):
+		return "", false // IPv6 needs brackets
+	}
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return "", false
+		}
+		port = ":" + port
+	}
+	if bracket { // IPv6 only
+		ip := net.ParseIP(name)
+		if ip == nil || ip.To4() != nil || !strings.Contains(name, ":") {
+			return "", false
+		}
+		return "[" + ip.String() + "]" + port, true
+	}
+	name = strings.TrimSuffix(name, ".")
+	if name == "" || strings.ContainsAny(name, "/@ *[]%?#:\\") || !strings.Contains(name, ".") && name != "localhost" {
+		return "", false
+	}
+	return name + port, true
+}
+
+// PublicHostNames are the names in public_hosts without their ports
+// (IPv6 without brackets), for checks that compare names only.
+func (c *Config) PublicHostNames() []string {
+	var out []string
+	for _, h := range c.PublicHosts {
+		if n, _, err := net.SplitHostPort(h); err == nil {
+			h = n
+		}
+		out = append(out, strings.Trim(h, "[]"))
+	}
+	return out
 }
 
 // checkHosts validates a list of bare host names ("example.com").

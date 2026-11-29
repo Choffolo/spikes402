@@ -143,7 +143,8 @@ func (p *Phoenixd) LookupIncoming(ctx context.Context, paymentHash [32]byte) (In
 		return IncomingPayment{}, fmt.Errorf("phoenixd: bad payment hash: %q", out.PaymentHash)
 	}
 	// receivedSat is net of the fees phoenixd took on receipt (on-the-fly
-	// liquidity, in millisatoshis); the payer paid both.
+	// liquidity, in millisatoshis); the payer paid both. requestedSat is
+	// missing before phoenixd 0.6.1 (and for amountless invoices): 0.
 	pay := IncomingPayment{Expired: out.IsExpired, ReceivedSat: out.ReceivedSat + (max(out.FeesMsat, 0)+999)/1000, RequestedSat: out.Requested}
 	copy(pay.PaymentHash[:], got)
 	if !out.IsPaid {

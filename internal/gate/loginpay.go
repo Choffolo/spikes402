@@ -416,7 +416,7 @@ func (g *Gate) checkLoginPay(route *LoginRoute, cred, net string, now time.Time)
 			return claims{}, &busyError{http.StatusServiceUnavailable, 2 * time.Second, "cannot ask the node right now; retry shortly, or send the preimage"}
 		case err != nil || !pay.Paid:
 			return claims{}, errUnpaid
-		case pay.ReceivedSat < c.PriceSats || pay.RequestedSat != c.PriceSats:
+		case pay.ReceivedSat < c.PriceSats || !amountMatches(pay, c.PriceSats):
 			return claims{}, errUnderpaid
 		}
 	}
