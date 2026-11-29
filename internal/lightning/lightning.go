@@ -24,11 +24,12 @@ type Backend interface {
 
 // IncomingPayment is the status of an invoice we created.
 type IncomingPayment struct {
-	PaymentHash [32]byte
-	Preimage    [32]byte // set when Paid is true
-	Paid        bool
-	Expired     bool
-	ReceivedSat int64
+	PaymentHash  [32]byte
+	Preimage     [32]byte // set when Paid is true
+	Paid         bool
+	Expired      bool
+	ReceivedSat  int64 // what the payer paid, fees the node took on receipt included
+	RequestedSat int64 // the invoice's amount as the node recorded it; 0 if not reported (phoenixd before 0.6.1) or amountless
 }
 
 // IncomingLookup looks up a received payment by hash. The limited-access

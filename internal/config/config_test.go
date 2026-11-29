@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Choffolo/spikes402/internal/gate"
 )
 
 func load(t *testing.T, json string) (*Config, error) {
@@ -200,7 +202,7 @@ func TestDangerousConfigRefused(t *testing.T) {
 		"fake backend, all v6":    `"listen":"[::]:8402"`,
 		"trusted agents, no host": `"web_bot_auth_trusted_agents":["example.com"]`,
 		"bad trusted agent":       `"web_bot_auth_trusted_agents":["https://example.com/x"],"public_hosts":["mysite.example"]`,
-		"bad public host":         `"public_hosts":["mysite.example:443"]`,
+		"bad public host":         `"public_hosts":["https://mysite.example"]`,
 		"zero connections":        `"max_connections":-1`,
 	} {
 		if _, err := load(t, `{`+b+`,`+extra+`}`); err == nil {
@@ -397,9 +399,67 @@ func TestLoginPreserveHostNeedsPublicHosts(t *testing.T) {
 	}
 }
 
+func TestLoginPriceConfig(t *testing.T) {
+	base := `{"origin":"http://o","price_sats":2,"protect":["/x"],"lightning":{"backend":"fake"},` +
+		`"login_routes":[{"path":"/login","username_field":"u","success":{"status":[200]},"price":{"base_sats":3}}],`
+	c, err := load(t, base+`"login_price":{"base_sats":10,"max_sats":500},"login_invoice_limits":{"per_minute":30}}`)
+	if err != nil || c.LoginPrice.BaseSats != 10 || c.LoginRoutes[0].Price.BaseSats != 3 ||
+		c.LoginInvoiceLimits != (gate.LoginInvoiceLimits{AccountNetworkOpen: 2, AccountNetworkPerMinute: 6, NetworkPerMinute: 20, PerMinute: 30, Open: 500}) {
+		t.Fatalf("%+v %+v %v", c.LoginPrice, c.LoginInvoiceLimits, err)
+	}
+	for _, bad := range []string{
+		`"login_price":{"base_sats":-1}}`,
+		`"login_price":{"base_sats":10,"max_sats":5}}`,
+		`"login_invoice_limits":{"open":-3}}`,
+		`"login_invoice_limits":{"opn":3}}`,
+	} {
+		if _, err := load(t, base+bad); err == nil {
+			t.Errorf("accepted: %s", bad)
+		}
+	}
+}
+
 func TestLoginSurgeConfig(t *testing.T) {
 	c, err := load(t, `{"origin":"http://o","price_sats":2,"protect":["/x"],"lightning":{"backend":"fake"},"login_surge_failures_per_minute":[20,200]}`)
 	if err != nil || *c.LoginSurge != [2]int{20, 200} {
 		t.Fatalf("%v %v", c.LoginSurge, err)
+	}
+}
+
+// public_hosts takes names and addresses with an optional port, strictly:
+// IPv6 only in brackets, ports 1-65535 in plain decimal.
+func TestPublicHostsWithPorts(t *testing.T) {
+	const b = `{"origin":"http://o","price_sats":5,"protect":["/x/**"],"lightning":{"backend":"fake"},"public_hosts":`
+	for in, want := range map[string]string{
+		"Example.COM.":       "example.com",
+		"example.com:8443":   "example.com:8443",
+		"localhost:8402":     "localhost:8402",
+		"192.0.2.1":          "192.0.2.1",
+		"192.0.2.1:8443":     "192.0.2.1:8443",
+		"[2001:DB8:0::1]":    "[2001:db8::1]",
+		"[2001:db8::1]:8443": "[2001:db8::1]:8443",
+		"example.com.:65535": "example.com:65535",
+	} {
+		c, err := load(t, b+`["`+in+`"]}`)
+		if err != nil || c.PublicHosts[0] != want {
+			t.Errorf("%q: got %v %v, want %q", in, c, err, want)
+		}
+	}
+	for _, in := range []string{
+		"example.com:", "example.com:0", "example.com:65536", "example.com:08443", "example.com:+443",
+		"example.com:https", "example.com:443:1", ":443", "2001:db8::1", "2001:db8::1:8443",
+		"[example.com]", "[example.com]:443", "[192.0.2.1]:443", "[::ffff:192.0.2.1]", "[fe80::1%25eth0]:443",
+		"[2001:db8::1", "https://example.com", "example.com/x", "user@example.com", "*.example.com", "example",
+	} {
+		if _, err := load(t, b+`["`+in+`"]}`); err == nil {
+			t.Errorf("%q: accepted", in)
+		}
+	}
+	c, err := load(t, b+`["example.com:8443","[2001:db8::1]:8443","www.example.com"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.PublicHostNames(), " "); got != "example.com 2001:db8::1 www.example.com" {
+		t.Fatalf("names: %q", got)
 	}
 }

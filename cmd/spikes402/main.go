@@ -42,7 +42,7 @@ func main() {
 	proxy := newOriginProxy(origin, originOpt{
 		Trusted:        trusted,
 		PreserveHost:   cfg.PreserveHost,
-		PublicHosts:    cfg.PublicHosts,
+		PublicHosts:    cfg.PublicHostNames(),
 		ClientIPHeader: cfg.ClientIPHeader,
 	})
 
@@ -122,7 +122,7 @@ func main() {
 			log.Print("WARNING: web_bot_auth_dev_mode: accepting key directories on http and local addresses, for development only")
 		}
 		verifier := webbotauth.NewVerifier(webbotauth.NewDirectories(cfg.WebBotAuthDevMode))
-		verifier.Hosts = cfg.PublicHosts
+		verifier.Hosts = cfg.PublicHostNames()
 		classifier = botid.New(cfg.Bots(), verifier)
 		classifier.TrustedAgents = cfg.WebBotAuthTrustedAgents
 		go classifier.Run(context.Background(), log.Printf)
@@ -191,6 +191,9 @@ func main() {
 		LoginSurge:      *cfg.LoginSurge,
 		LoginHosts:      cfg.PublicHosts,
 		LoginOriginHost: origin.Host,
+
+		LoginPrice:         cfg.LoginPrice,
+		LoginInvoiceLimits: cfg.LoginInvoiceLimits,
 	})
 	mux.Handle("/", g)
 
