@@ -431,14 +431,15 @@ func TestLoginSurgeConfig(t *testing.T) {
 func TestPublicHostsWithPorts(t *testing.T) {
 	const b = `{"origin":"http://o","price_sats":5,"protect":["/x/**"],"lightning":{"backend":"fake"},"public_hosts":`
 	for in, want := range map[string]string{
-		"Example.COM.":       "example.com",
-		"example.com:8443":   "example.com:8443",
-		"localhost:8402":     "localhost:8402",
-		"192.0.2.1":          "192.0.2.1",
-		"192.0.2.1:8443":     "192.0.2.1:8443",
-		"[2001:DB8:0::1]":    "[2001:db8::1]",
-		"[2001:db8::1]:8443": "[2001:db8::1]:8443",
-		"example.com.:65535": "example.com:65535",
+		"Example.COM.":          "example.com",
+		"example.com:8443":      "example.com:8443",
+		"localhost:8402":        "localhost:8402",
+		"192.0.2.1":             "192.0.2.1",
+		"192.0.2.1:8443":        "192.0.2.1:8443",
+		"[2001:DB8:0::1]":       "[2001:db8::1]",
+		"[2001:db8::1]:8443":    "[2001:db8::1]:8443",
+		"example.com.:65535":    "example.com:65535",
+		"XN--BCHER-KVA.example": "xn--bcher-kva.example",
 	} {
 		c, err := load(t, b+`["`+in+`"]}`)
 		if err != nil || c.PublicHosts[0] != want {
@@ -450,6 +451,8 @@ func TestPublicHostsWithPorts(t *testing.T) {
 		"example.com:https", "example.com:443:1", ":443", "2001:db8::1", "2001:db8::1:8443",
 		"[example.com]", "[example.com]:443", "[192.0.2.1]:443", "[::ffff:192.0.2.1]", "[fe80::1%25eth0]:443",
 		"[2001:db8::1", "https://example.com", "example.com/x", "user@example.com", "*.example.com", "example",
+		"example.com:0443", "example.com:00080", "bücher.example", "bücher.example:8443", "exa\u200bmple.com",
+		"example.com\u3002", "\uff45xample.com",
 	} {
 		if _, err := load(t, b+`["`+in+`"]}`); err == nil {
 			t.Errorf("%q: accepted", in)
@@ -461,5 +464,24 @@ func TestPublicHostsWithPorts(t *testing.T) {
 	}
 	if got := strings.Join(c.PublicHostNames(), " "); got != "example.com 2001:db8::1 www.example.com" {
 		t.Fatalf("names: %q", got)
+	}
+}
+
+// PublicHostNames drops ports and IPv6 brackets, keeping order.
+func TestPublicHostNames(t *testing.T) {
+	for _, tc := range []struct{ in, want []string }{
+		{nil, nil},
+		{[]string{"example.com"}, []string{"example.com"}},
+		{[]string{"example.com:8443"}, []string{"example.com"}},
+		{[]string{"localhost:8402"}, []string{"localhost"}},
+		{[]string{"192.0.2.1:443"}, []string{"192.0.2.1"}},
+		{[]string{"[2001:db8::1]"}, []string{"2001:db8::1"}},
+		{[]string{"[2001:db8::1]:8443"}, []string{"2001:db8::1"}},
+		{[]string{"www.example.com", "example.com:8443"}, []string{"www.example.com", "example.com"}},
+	} {
+		c := &Config{PublicHosts: tc.in}
+		if got := c.PublicHostNames(); strings.Join(got, " ") != strings.Join(tc.want, " ") || len(got) != len(tc.want) {
+			t.Errorf("%q: got %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
