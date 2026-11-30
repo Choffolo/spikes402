@@ -519,10 +519,24 @@ func normalizeHostPort(h string) (string, bool) {
 		return "[" + ip.String() + "]" + port, true
 	}
 	name = strings.TrimSuffix(name, ".")
-	if name == "" || strings.ContainsAny(name, "/@ *[]%?#:\\") || !strings.Contains(name, ".") && name != "localhost" {
+	if name == "" || !asciiHostName(name) || !strings.Contains(name, ".") && name != "localhost" {
 		return "", false
 	}
 	return name + port, true
+}
+
+// asciiHostName reports whether name uses only lower-case ASCII letters,
+// digits, '.', '-' and '_'. Internationalized names must be written in
+// their punycode form ("xn--..."): Host and Origin headers carry that form,
+// so a Unicode entry would never match and is refused instead.
+func asciiHostName(name string) bool {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '.' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // PublicHostNames are the names in public_hosts without their ports
