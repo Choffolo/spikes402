@@ -51,6 +51,11 @@ services:
       - "127.0.0.1:8404:8404"
     networks:
       - spikes402
+    # The image is distroless and runs as nonroot; it writes only to
+    # state_dir (the volume above).
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
 networks:
   spikes402:
