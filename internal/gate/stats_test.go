@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -122,7 +123,11 @@ func TestStatsRejectedIsAChallengeNotAnUnlock(t *testing.T) {
 	f := newFixture(t)
 	f.withStats()
 	ch := f.challenge(t, "/premium/a")
-	rec := f.get("/premium/a", "PoW "+ch.PoW.Challenge+":0", "")
+	var bad uint64
+	for params(ch).Check(ch.PoW.Challenge, bad) {
+		bad++
+	}
+	rec := f.get("/premium/a", "PoW "+ch.PoW.Challenge+":"+strconv.FormatUint(bad, 10), "")
 	if rec.Code != http.StatusPaymentRequired {
 		t.Fatalf("want 402, got %d", rec.Code)
 	}
