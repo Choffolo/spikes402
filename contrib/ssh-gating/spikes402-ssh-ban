@@ -5,6 +5,8 @@
 # A value above 9999999 seconds (~115 days) is also stored as permanent,
 # so a long fail2ban bantime does not fail open.
 set -eu
+# sudo keeps the caller's directory; python3 -I ignores it (and PYTHON*).
+cd /
 
 NFT=/usr/sbin/nft
 PYTHON=/usr/bin/python3
@@ -12,7 +14,7 @@ CMD=${1:-}
 IP=${2:-}
 SEC=${3:-}
 
-"$PYTHON" -c '
+"$PYTHON" -I -c '
 import ipaddress, re, sys
 s = sys.argv[1]
 if not re.fullmatch(r"[0-9a-fA-F:.]+", s):

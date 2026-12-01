@@ -37,7 +37,6 @@ const (
 	SSHInvoicePath   = ReservedPrefix + "ssh-invoice"
 	SSHPagePath      = ReservedPrefix + "ssh"
 	SSHScriptPath    = ReservedPrefix + "ssh.js"
-	SSHOutcomePath   = ReservedPrefix + "ssh-outcome"
 
 	sshDefaultAllow  = 120
 	sshMaxAllow      = 120
@@ -272,6 +271,9 @@ func (g *Gate) checkSSHWork(r *http.Request, cred, ip string) (claims, error) {
 	if err != nil || c.Kind != "ssh" {
 		return claims{}, errBadToken
 	}
+	if g.now().Unix() >= c.Expires {
+		return claims{}, errExpired
+	}
 	net := g.loginNetwork(r)
 	if c.Resource != sshResource(ip) || c.Net != net {
 		return claims{}, errLoginBinding
@@ -358,67 +360,6 @@ func (g *Gate) callSSHHelper(ip string, seconds int) error {
 	return cmd.Run()
 }
 
-func (g *Gate) serveSSHOutcome(w http.ResponseWriter, r *http.Request) {
-	if !g.sshLoopback(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		Username string `json:"username"`
-		IP       string `json:"ip"`
-		Success  bool   `json:"success"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<10)).Decode(&req); err != nil || req.Username == "" {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	ip := net.ParseIP(req.IP)
-	if ip == nil {
-		http.Error(w, "ip required", http.StatusBadRequest)
-		return
-	}
-	// Outcome IPs are only used to build the network counter key; the
-	// request itself must come from loopback (the watcher).
-	fake := *r
-	fake.RemoteAddr = net.JoinHostPort(ip.String(), "22")
-	fake.Header = fake.Header.Clone()
-	fake.Header.Del(g.opt.ClientIPHeader)
-	acct, netID := g.loginAccount(req.Username), g.loginNetwork(&fake)
-	if req.Success {
-		g.ssh.succeeded(acct, netID, g.now())
-	} else {
-		g.ssh.failed(g.now())
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (g *Gate) sshLoopback(r *http.Request) bool {
-	// The watcher must come from this machine, never through a
-	// same-host reverse proxy: a forwarded request can have a
-	// loopback RemoteAddr. Refuse any client-IP header, including
-	// a present-but-empty one (Header.Get would miss that).
-	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", g.opt.ClientIPHeader} {
-		if h != "" && len(r.Header.Values(h)) > 0 {
-			return false
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return false
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return false
-	}
-	cip := g.clientIP(r)
-	return cip != nil && cip.IsLoopback()
-}
-
 func (g *Gate) serveSSHReserved(w http.ResponseWriter, r *http.Request) {
 	if !g.sshEnabled() {
 		http.NotFound(w, r)
@@ -435,8 +376,6 @@ func (g *Gate) serveSSHReserved(w http.ResponseWriter, r *http.Request) {
 		g.serveSSHRedeem(w, r)
 	case SSHInvoicePath:
 		g.serveSSHInvoice(w, r)
-	case SSHOutcomePath:
-		g.serveSSHOutcome(w, r)
 	}
 }
 

@@ -49,8 +49,9 @@ jobs:
       - name: Attach SBOM to the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" \
+          gh release upload "$TAG" \
             dist/spikes402-source.cdx.json \
             dist/spikes402-image.cdx.json \
             dist/spikes402.openvex.json \
