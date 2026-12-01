@@ -124,6 +124,7 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `login_surge_failures_per_minute` | Failed logins per minute, site-wide, that add one and two levels for everyone. Two increasing counts. Config file only | `[100, 1000]` |
 | `login_price` | Let a login attempt be paid for over Lightning instead of worked for: `{"base_sats": 10, "max_sats": 640}`. The price doubles with each level, up to `max_sats` (default 64 × `base_sats`); a route's own `price` overrides it. See [Paying instead](#login-protection). Config file only | off |
 | `login_invoice_limits` | Caps on login invoices: `account_network_open` and `account_network_per_minute` (one account from one /24 or /48), `network_per_minute`, `per_minute`, `open`. Beyond any of them, no invoice: proof-of-work only. Config file only | `2, 6, 20, 60, 500` |
+| `ssh_gate` | SSH knock-to-allow (option A). **Off until set.** After a valid Argon2id proof or a Lightning payment, a host helper adds the client IP to an nftables set for a short time; SSH keys are still required. Fail closed. See [SSH gating](#ssh-gating). Config file only | off |
 | `protect` | Path patterns that require payment. `"/premium/**"` = everything under `/premium`; other patterns use [glob syntax](https://pkg.go.dev/path#Match), e.g. `"/*.pdf"`. See [Path matching](#path-matching) | required |
 | `protect_case_sensitive` | Match `protect` patterns with exact letter case. Off by default, because many websites serve `/Premium` like `/premium` | `false` |
 | `pow_seconds_per_sat` | How much work replaces one sat: seconds of one CPU core (see [Proof-of-work pricing](#proof-of-work-pricing)). Values below 1 are refused unless `unsafe_allow_dangerous_config` is set. Example configs use `5` with `price_sats: 2`, which is the same puzzle as 1 sat at this default | `10` |
@@ -834,6 +835,41 @@ once, never access.
   `state_dir/login-counters`, sealed with an HMAC, so a restart does not
   forget an attack. A file that fails its seal stops the proxy at startup
   rather than being ignored.
+
+## SSH gating
+
+Off until you set `ssh_gate`. This is a knock at the front of SSH, not a
+replacement for keys. A browser or API client proves Argon2id work (the
+same puzzle and escalation curve as [login protection](#login-protection))
+or pays a Lightning invoice; the proxy then execs a small privileged
+helper that adds that client IP to an nftables allow set for two minutes
+(configurable, at most 120 seconds). An already open session stays up.
+The next new connection pays the toll again. A fail2ban ban is stored in
+a second set and always wins over an allow.
+
+If the proxy or the helper cannot do its job, the redeem gets `503` and
+no IP is added: SSH stays closed. The optional sshd log watcher only
+reports successes and failures so a real login can reset that
+account's counter; the gate does not depend on it.
+
+The install order is mandatory, because a closed door with no other way
+in is a lock-out. Follow [contrib/ssh-gating/README.md](contrib/ssh-gating/README.md)
+in this order: verify the provider console works, install the helper and
+test a knock **while port 22 is still open**, then apply the default deny.
+
+```json
+"ssh_gate": {
+  "helper": "/usr/local/sbin/spikes402-ssh-allow",
+  "allow_seconds": 120,
+  "price": { "base_sats": 10 }
+}
+```
+
+The page is at `/.spikes402/ssh`. The same knock is also available as
+`spikes402-ssh-open -url https://your-site -user debian`. Paying is off
+unless `price` is set. SSH invoices use `login_invoice_limits`, on top
+of the node guard. This is not supported when the proxy runs in Docker:
+see [contrib/ssh-gating/README.md](contrib/ssh-gating/README.md).
 
 ## The 402 page (for people)
 

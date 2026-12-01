@@ -1,0 +1,62 @@
+#!/bin/sh
+# Console-only escape hatch. Do not run this over SSH as a way around
+# the gate. Usage:
+#   spikes402-ssh-breakglass allow <ip>     # 15 minutes for one address
+#   spikes402-ssh-breakglass open           # 15 minutes, port 22 from anywhere
+#   spikes402-ssh-breakglass status
+# "open" adds port 22 to the ssh_open set (timeout 900s). A ban still wins.
+# There is no background timer: nft expires the element.
+set -eu
+
+NFT=/usr/sbin/nft
+PYTHON=/usr/bin/python3
+WINDOW=900
+cmd=${1:-}
+ip=${2:-}
+log() { logger -t spikes402-ssh-breakglass -- "$*" 2>/dev/null || true; echo "$*"; }
+
+ok_ip() {
+	"$PYTHON" -c '
+import ipaddress, re, sys
+s = sys.argv[1]
+if not re.fullmatch(r"[0-9a-fA-F:.]+", s):
+    sys.exit(1)
+try:
+    a = ipaddress.ip_address(s)
+except ValueError:
+    sys.exit(1)
+if str(a) != s:
+    sys.exit(1)
+if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local or getattr(a, "ipv4_mapped", None):
+    sys.exit(1)
+' "$1"
+}
+
+set_for() {
+	"$PYTHON" -c '
+import ipaddress, sys
+a = ipaddress.ip_address(sys.argv[1])
+print("ssh_allow6" if a.version == 6 else "ssh_allow")
+' "$1"
+}
+
+case "$cmd" in
+	allow)
+		ok_ip "$ip" || { echo "spikes402-ssh-breakglass: need a unicast IP" >&2; exit 2; }
+		SET=$(set_for "$ip")
+		"$NFT" delete element inet spikes402 "$SET" "{ $ip }" 2>/dev/null || true
+		"$NFT" add element inet spikes402 "$SET" "{ $ip timeout ${WINDOW}s }"
+		log "break-glass allow $ip for ${WINDOW}s"
+		;;
+	open)
+		"$NFT" add element inet spikes402 ssh_open "{ 22 timeout ${WINDOW}s }"
+		log "break-glass OPEN port 22 to the world for ${WINDOW}s"
+		;;
+	status)
+		"$NFT" list table inet spikes402
+		;;
+	*)
+		echo "usage: spikes402-ssh-breakglass allow <ip> | open | status" >&2
+		exit 2
+		;;
+esac

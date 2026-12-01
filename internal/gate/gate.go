@@ -110,6 +110,14 @@ type Options struct {
 	// LoginInvoiceLimits (0: the default for that limit).
 	LoginPrice         *LoginPrice
 	LoginInvoiceLimits LoginInvoiceLimits
+
+	// SSHGate, if set, enables SSH gating (see ssh.go). Off by default.
+	// Validate with CheckSSHGate. SSHState holds the failure counters
+	// (nil starts empty). SSHAllow, if set, is called instead of exec'ing
+	// the helper (for tests).
+	SSHGate  *SSHGate
+	SSHState *LoginState
+	SSHAllow func(ip string, seconds int) error
 }
 
 // PriceRule maps a path pattern (same syntax as Protect) to a price.
@@ -150,10 +158,20 @@ type Gate struct {
 	loginPrefixLim *rateLimiter               // the same, per /24 or /48
 	loginWideLim   *rateLimiter               // the same, per /16 or /40
 	loginSlots     *prefixSlots               // Argon2id checks in progress per /24 or /48
-	loginArgon     *argonBudget               // Argon2id memory for login checks only
+	loginArgon     *argonBudget               // Argon2id memory for login and SSH checks
 	loginHosts     []string                   // LoginHosts and LoginOriginHost
 	loginPay       *loginInvoices             // open and recent login invoices
 	loginBusyUntil atomic.Int64               // unix seconds: until then, new challenges get a harder pre-check
+
+	ssh          *LoginState
+	sshParams    func(level int) pow.Params
+	sshPre       int
+	sshLim       *rateLimiter
+	sshPrefixLim *rateLimiter
+	sshWideLim   *rateLimiter
+	sshSlots     *prefixSlots
+	sshPay       *loginInvoices
+	sshBusyUntil atomic.Int64
 
 	nodeLog  rateLog // why no invoice was offered
 	classLog rateLog // bot classifications
@@ -213,6 +231,29 @@ func New(opt Options) *Gate {
 		g.loginArgon = newArgonBudget(loginArgonMaxMiB)
 		g.loginParams = loginPoW
 		g.loginPre = LoginPreBits
+	}
+	if opt.SSHGate != nil {
+		if CheckSSHGate(opt.SSHGate) != nil {
+			panic("gate: invalid SSHGate")
+		}
+		g.ssh = opt.SSHState
+		if g.ssh == nil {
+			g.ssh = NewSSHState()
+		}
+		g.sshLim = newRateLimiter(opt.ChallengesPerMinute)
+		g.sshPrefixLim = newRateLimiter(loginPrefixFactor * opt.ChallengesPerMinute)
+		g.sshWideLim = newRateLimiter(loginWideFactor * opt.ChallengesPerMinute)
+		g.sshSlots = newPrefixSlots(sshPrefixSlots)
+		lim, err := opt.LoginInvoiceLimits.WithDefaults()
+		if err != nil {
+			panic("gate: invalid LoginInvoiceLimits")
+		}
+		g.sshPay = newLoginInvoices(lim)
+		if g.loginArgon == nil {
+			g.loginArgon = newArgonBudget(loginArgonMaxMiB)
+		}
+		g.sshParams = loginPoW
+		g.sshPre = LoginPreBits
 	}
 	g.live.Store(&Settings{
 		PriceSats: opt.PriceSats, Prices: append([]PriceRule(nil), opt.Prices...),

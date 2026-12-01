@@ -1,0 +1,50 @@
+#!/bin/sh
+# Privileged helper for Spikes402 SSH gating: add one address to the
+# ssh_allow set. Usage: spikes402-ssh-allow <ip> <seconds>
+# Refuses anything that is not a unicast IP and a timeout of 1..120s.
+# It never talks to Lightning and never sees SSH keys.
+set -eu
+
+NFT=/usr/sbin/nft
+PYTHON=/usr/bin/python3
+IP=${1:-}
+SEC=${2:-}
+
+# Only [0-9a-fA-F:.], no zone id, and the argument must already be
+# canonical (str(addr) == arg) so it is safe to paste into nft.
+ok_ip() {
+	"$PYTHON" -c '
+import ipaddress, re, sys
+s = sys.argv[1]
+if not re.fullmatch(r"[0-9a-fA-F:.]+", s):
+    sys.exit(1)
+try:
+    a = ipaddress.ip_address(s)
+except ValueError:
+    sys.exit(1)
+if str(a) != s:
+    sys.exit(1)
+if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local or getattr(a, "ipv4_mapped", None):
+    sys.exit(1)
+' "$1"
+}
+
+if ! ok_ip "$IP"; then
+	echo "spikes402-ssh-allow: need a unicast IP" >&2
+	exit 2
+fi
+# Strict pattern: do not use [ -gt ], which wraps on a huge number in dash.
+case "$SEC" in
+	[1-9]|[1-9][0-9]|1[0-1][0-9]|120) ;;
+	*) echo "spikes402-ssh-allow: timeout must be 1..120" >&2; exit 2 ;;
+esac
+
+# IPv4 and IPv6 live in separate sets (IPv4-mapped addresses are rejected
+# above).
+case "$IP" in
+	*:*) SET=ssh_allow6 ;;
+	*) SET=ssh_allow ;;
+esac
+
+"$NFT" add element inet spikes402 "$SET" "{ $IP timeout ${SEC}s }"
+logger -t spikes402-ssh-allow -- "allow $IP ${SEC}s" 2>/dev/null || true

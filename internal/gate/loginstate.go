@@ -65,6 +65,7 @@ type LoginState struct {
 	cur, prev int   // site-wide failures this minute and the previous one
 	lastSweep int64
 	surge     [2]int // site-wide failures per minute for +1 and +2 levels
+	file      string // snapshot name under state_dir (default loginStateFile)
 }
 
 // DefaultLoginSurge is the default for login_surge_failures_per_minute.
@@ -81,7 +82,16 @@ func CheckLoginSurge(t [2]int) error {
 
 // NewLoginState returns empty counters.
 func NewLoginState() *LoginState {
-	return &LoginState{m: make(map[counterKey]counter), max: maxLoginCounters, surge: DefaultLoginSurge}
+	return &LoginState{m: make(map[counterKey]counter), max: maxLoginCounters, surge: DefaultLoginSurge, file: loginStateFile}
+}
+
+const sshStateFile = "ssh-counters"
+
+// NewSSHState returns empty SSH-gating counters, saved as ssh-counters.
+func NewSSHState() *LoginState {
+	s := NewLoginState()
+	s.file = sshStateFile
+	return s
 }
 
 func loginKey(kind byte, parts ...string) counterKey {
@@ -328,7 +338,11 @@ func (s *LoginState) Save(dir string, key []byte) error {
 	}
 	data, err := json.Marshal(snap)
 	if err == nil {
-		err = persist.WriteFile(dir, loginStateFile, []byte(persist.Seal(key, data)+"\n"))
+		name := s.file
+		if name == "" {
+			name = loginStateFile
+		}
+		err = persist.WriteFile(dir, name, []byte(persist.Seal(key, data)+"\n"))
 	}
 	if err != nil {
 		s.mu.Lock()
@@ -342,8 +356,18 @@ func (s *LoginState) Save(dir string, key []byte) error {
 // counters; a file that fails its seal is an error (persist.ErrCorrupt),
 // so an attack in progress is never forgotten silently.
 func LoadLoginState(dir string, key []byte) (*LoginState, error) {
+	return loadCounterState(dir, loginStateFile, key)
+}
+
+// LoadSSHState reads the SSH-gating snapshot in dir.
+func LoadSSHState(dir string, key []byte) (*LoginState, error) {
+	return loadCounterState(dir, sshStateFile, key)
+}
+
+func loadCounterState(dir, name string, key []byte) (*LoginState, error) {
 	s := NewLoginState()
-	data, err := os.ReadFile(filepath.Join(dir, loginStateFile))
+	s.file = name
+	data, err := os.ReadFile(filepath.Join(dir, name))
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}

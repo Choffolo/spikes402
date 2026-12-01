@@ -59,6 +59,7 @@ type Config struct {
 	LoginSurge           *[2]int                 `json:"login_surge_failures_per_minute,omitempty"` // site-wide failed logins per minute for +1 and +2 levels, default [100, 1000]
 	LoginPrice           *gate.LoginPrice        `json:"login_price,omitempty"`                     // paying instead of the login proof-of-work (routes may override)
 	LoginInvoiceLimits   gate.LoginInvoiceLimits `json:"login_invoice_limits,omitempty"`            // invoices for login payments; 0: default
+	SSHGate              *gate.SSHGate           `json:"ssh_gate,omitempty"`                        // SSH knock-to-allow; off until set, see contrib/ssh-gating
 	PowSecondsPerSat     float64                 `json:"pow_seconds_per_sat"`                       // CPU-core seconds of work per sat, default 10
 	PowDifficulty        int                     `json:"pow_difficulty"`                            // 0 = derived from price and pow_seconds_per_sat
 	PowAlgorithm         string                  `json:"pow_algorithm"`                             // "sha256d" (default) or "argon2id"
@@ -366,6 +367,9 @@ func (c *Config) complete() error {
 		return fmt.Errorf(`"login_price": %v`, err)
 	}
 	if c.LoginInvoiceLimits, err = c.LoginInvoiceLimits.WithDefaults(); err != nil {
+		return err
+	}
+	if err := gate.CheckSSHGate(c.SSHGate); err != nil {
 		return err
 	}
 	if c.PowAlgorithm == pow.Argon2id && c.Argon2MemoryMiB > c.Argon2MaxMemoryMiB {

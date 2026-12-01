@@ -1,0 +1,4 @@
+[sshd]
+enabled  = true
+banaction = nft-ssh-ban
+banaction_allports = nft-ssh-ban
