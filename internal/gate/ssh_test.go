@@ -121,7 +121,14 @@ func TestSSHKnockThenHelper(t *testing.T) {
 func TestSSHBadProofDoesNotOpen(t *testing.T) {
 	f := newSSHFixture(t)
 	ch := f.challenge(t, "debian", "192.0.2.10")
-	rec := f.redeem("debian", "192.0.2.10", "PoW "+ch.Challenge+":0:0")
+	// This fixture uses Argon2id difficulty 0 (any nonce works) and a
+	// 4-bit pre-check, so ":0:0" can pass by chance. Pick a pre that
+	// does not.
+	var pre uint64
+	for (pow.Params{Algorithm: pow.SHA256d, Difficulty: ch.PreDifficulty}).Check(ch.Challenge, pre) {
+		pre++
+	}
+	rec := f.redeem("debian", "192.0.2.10", "PoW "+ch.Challenge+":0:"+strconv.FormatUint(pre, 10))
 	if rec.Code < 400 {
 		t.Fatalf("accepted bad proof: %d %s", rec.Code, rec.Body)
 	}
