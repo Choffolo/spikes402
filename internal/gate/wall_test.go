@@ -39,7 +39,7 @@ func TestEnergyWallPage(t *testing.T) {
 		"Pay a few sats with the",
 		"solve a math puzzle with your computer",
 		`href="https://github.com/Choffolo/spikes402#browser-wallet-extension-prototype"`,
-		`id="pow-go"`, `id="pow-bar"`, `id="pow-stats"`,
+		`id="pow-go"`, `id="pow-panel"`, `id="pow-rings"`, `id="pow-stats"`, `id="pow-hint"`,
 		`data-worker="` + workerSrc + `"`,
 		`data-difficulty="8"`,
 		`<div class="paywall">`,
@@ -88,6 +88,38 @@ func TestEnergyWallPage(t *testing.T) {
 	// Machine-readable parts are unchanged.
 	if len(rec.Header().Values("WWW-Authenticate")) != 2 {
 		t.Errorf("WWW-Authenticate: %q", rec.Header().Values("WWW-Authenticate"))
+	}
+}
+
+func TestHonestPowWall(t *testing.T) {
+	f := newFixture(t)
+	rec := f.get("/premium/article", "", "text/html")
+	body := rec.Body.String()
+	if rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("got %d, want 402", rec.Code)
+	}
+	for _, want := range []string{
+		`id="pow-panel"`,
+		`id="pow-rings"`,
+		`id="pow-count"`,
+		`id="pow-hint"`,
+		`aria-live="polite"`,
+		`prefers-reduced-motion`,
+		"usually about",
+		"Past the average, still searching: this is normal",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("honest puzzle UI lacks %q", want)
+		}
+	}
+	for _, no := range []string{`id="pow-bar"`, "<progress", "almost there"} {
+		if strings.Contains(body, no) {
+			t.Errorf("honest puzzle UI still has %q", no)
+		}
+	}
+	// The script must not treat the average as a finish line.
+	if strings.Contains(wallJS, "bar.value") || strings.Contains(wallJS, "a/expected") {
+		t.Error("wall.js still fills a bar from attempts / average")
 	}
 }
 

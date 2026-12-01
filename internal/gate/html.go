@@ -52,7 +52,32 @@ var page = template.Must(template.New("402").Parse(`<!doctype html>
  #wallet-box button,#pow-box button,a.btn{font:inherit;padding:.35rem .7rem}
  a.btn{display:inline-block;border:1px solid #888;border-radius:4px;background:#f6f6f6;color:inherit;text-decoration:none}
  a.btn:hover{background:#eee}
- #pow-bar{display:block;width:100%;height:.85rem;margin:.45rem 0 .2rem}#pow-bar[hidden]{display:none}
+ #pow-panel{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin:.45rem 0 .2rem}#pow-panel[hidden]{display:none}
+ #pow-readout{flex:1;min-width:11rem}
+ #pow-rings{width:4.5rem;height:4.5rem;flex:none;overflow:visible}
+ #pow-rings .track{fill:none;stroke-linecap:round}
+ #pow-rings .r1{stroke:#f7931a;stroke-width:2.6;stroke-dasharray:58 188}
+ #pow-rings .r2{stroke:#f7931a;stroke-width:2.1;stroke-dasharray:40 135;opacity:.75}
+ #pow-rings .r3{stroke:#222;stroke-width:1.7;stroke-dasharray:24 85;opacity:.4}
+ #pow-rings .spin{transform-origin:36px 36px}
+ #pow-rings .badge{fill:#fff;opacity:0}
+ #pow-rings .check{fill:none;stroke:#222;stroke-width:3;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:36;stroke-dashoffset:36}
+ #pow-rings.is-run .spin-a{animation:pow-spin 2.4s linear infinite}
+ #pow-rings.is-run .spin-b{animation:pow-spin 1.6s linear infinite reverse}
+ #pow-rings.is-run .spin-c{animation:pow-spin 1.1s linear infinite}
+ #pow-rings.is-tick .r1,#pow-rings.is-tick .r2,#pow-rings.is-tick .r3{stroke-width:3.4}
+ #pow-rings.is-done .badge{opacity:1}
+ #pow-rings.is-done .r1{stroke-dasharray:188 0}#pow-rings.is-done .r2{stroke-dasharray:135 0}#pow-rings.is-done .r3{stroke-dasharray:85 0}
+ #pow-rings.is-done .check{stroke-dashoffset:0;transition:stroke-dashoffset .45s ease .1s}
+ #pow-count{font-weight:650;font-size:1.15rem;letter-spacing:-.01em;line-height:1.2}
+ #pow-count .n{font-variant-numeric:tabular-nums}
+ #pow-stats,#pow-rate,#pow-hint{display:block}
+ #pow-hint{color:#7a4b00;margin:.15rem 0 0}
+ @keyframes pow-spin{to{transform:rotate(360deg)}}
+ @media (prefers-reduced-motion:reduce){
+  #pow-rings .spin{animation:none!important}
+  #pow-rings.is-done .check{transition:none}
+ }
  .err{color:#a00}
  @media (max-width:40rem){.ways{flex-direction:column;gap:.5rem}}
 </style>
@@ -76,8 +101,21 @@ or solve a math puzzle with your computer&rsquo;s power.</p>
 <noscript>This needs JavaScript.</noscript></p>
 <div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}" data-autostart="1">
   <button type="button" id="pow-go">Solve the puzzle</button>
-  <progress id="pow-bar" max="1" value="0" hidden></progress>
-  <small id="pow-stats" aria-live="polite"></small>
+  <div id="pow-panel" hidden>
+    <svg id="pow-rings" viewBox="0 0 72 72" aria-hidden="true">
+      <g class="spin spin-a"><circle class="track r1" cx="36" cy="36" r="30"/></g>
+      <g class="spin spin-b"><circle class="track r2" cx="36" cy="36" r="21.5"/></g>
+      <g class="spin spin-c"><circle class="track r3" cx="36" cy="36" r="13.5"/></g>
+      <circle class="badge" cx="36" cy="36" r="15"/>
+      <path class="check" d="M25 37.5 32.5 45 48.5 27.5"/>
+    </svg>
+    <div id="pow-readout">
+      <div id="pow-count"></div>
+      <small id="pow-stats"></small>
+      <small id="pow-rate"></small>
+      <small id="pow-hint" aria-live="polite"></small>
+    </div>
+  </div>
   <p id="pow-msg" role="status"></p>
 </div>
 {{if .L402}}<p>Tired of waiting? Pay this &rarr;</p>{{end}}
@@ -103,8 +141,21 @@ or solve a math puzzle with your computer&rsquo;s power.</p>
 <noscript>This needs JavaScript.</noscript></p>
 <div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}">
   <button type="button" id="pow-go">Solve the puzzle</button>
-  <progress id="pow-bar" max="1" value="0" hidden></progress>
-  <small id="pow-stats" aria-live="polite"></small>
+  <div id="pow-panel" hidden>
+    <svg id="pow-rings" viewBox="0 0 72 72" aria-hidden="true">
+      <g class="spin spin-a"><circle class="track r1" cx="36" cy="36" r="30"/></g>
+      <g class="spin spin-b"><circle class="track r2" cx="36" cy="36" r="21.5"/></g>
+      <g class="spin spin-c"><circle class="track r3" cx="36" cy="36" r="13.5"/></g>
+      <circle class="badge" cx="36" cy="36" r="15"/>
+      <path class="check" d="M25 37.5 32.5 45 48.5 27.5"/>
+    </svg>
+    <div id="pow-readout">
+      <div id="pow-count"></div>
+      <small id="pow-stats"></small>
+      <small id="pow-rate"></small>
+      <small id="pow-hint" aria-live="polite"></small>
+    </div>
+  </div>
   <p id="pow-msg" role="status"></p>
 </div>
 </div>
