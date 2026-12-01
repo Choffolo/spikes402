@@ -34,10 +34,6 @@ func (g *Gate) serveSSHInvoice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errCrossSite, http.StatusForbidden)
 		return
 	}
-	if err := g.sshWatcherOK(); err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
-	}
 	var req struct{ Username string }
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<10)).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)

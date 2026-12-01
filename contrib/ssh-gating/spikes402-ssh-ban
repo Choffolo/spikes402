@@ -1,20 +1,29 @@
 #!/bin/sh
 # fail2ban helper: add or remove an address in ssh_ban / ssh_ban6.
 # Usage: spikes402-ssh-ban add <ip> <seconds> | spikes402-ssh-ban del <ip>
+# Timeout -1 is a permanent ban (fail2ban's "bantime = -1"). 0 is refused.
 set -eu
+
+NFT=/usr/sbin/nft
+PYTHON=/usr/bin/python3
 CMD=${1:-}
 IP=${2:-}
-SEC=${3:-0}
+SEC=${3:-}
 
-python3 -c '
-import ipaddress, sys
+"$PYTHON" -c '
+import ipaddress, re, sys
+s = sys.argv[1]
+if not re.fullmatch(r"[0-9a-fA-F:.]+", s):
+    sys.exit(1)
 try:
-    a = ipaddress.ip_address(sys.argv[1])
+    a = ipaddress.ip_address(s)
 except ValueError:
     sys.exit(1)
-if a.is_unspecified or a.is_multicast:
+if str(a) != s:
     sys.exit(1)
-' "$IP" 2>/dev/null || { echo "spikes402-ssh-ban: need a unicast IP" >&2; exit 2; }
+if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local:
+    sys.exit(1)
+' "$IP" || { echo "spikes402-ssh-ban: need a unicast IP" >&2; exit 2; }
 
 case "$IP" in
 	*:*) SET=ssh_ban6 ;;
@@ -23,12 +32,20 @@ esac
 case "$CMD" in
 	add)
 		case "$SEC" in
-			""|*[!0-9]*) echo "spikes402-ssh-ban: timeout must be a number of seconds" >&2; exit 2 ;;
+			-1)
+				exec "$NFT" add element inet spikes402 "$SET" "{ $IP }"
+				;;
+			[1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9][0-9][0-9])
+				exec "$NFT" add element inet spikes402 "$SET" "{ $IP timeout ${SEC}s }"
+				;;
+			*)
+				echo "spikes402-ssh-ban: timeout must be 1..9999999 or -1 (permanent)" >&2
+				exit 2
+				;;
 		esac
-		exec nft add element inet spikes402 "$SET" "{ $IP timeout ${SEC}s }"
 		;;
 	del)
-		exec nft delete element inet spikes402 "$SET" "{ $IP }"
+		exec "$NFT" delete element inet spikes402 "$SET" "{ $IP }"
 		;;
 	*)
 		echo "usage: spikes402-ssh-ban add <ip> <seconds> | del <ip>" >&2

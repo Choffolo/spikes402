@@ -5,38 +5,46 @@
 # It never talks to Lightning and never sees SSH keys.
 set -eu
 
+NFT=/usr/sbin/nft
+PYTHON=/usr/bin/python3
 IP=${1:-}
 SEC=${2:-}
 
+# Only [0-9a-fA-F:.], no zone id, and the argument must already be
+# canonical (str(addr) == arg) so it is safe to paste into nft.
 ok_ip() {
-	# unicast IPv4 or IPv6, not loopback, not unspecified, not multicast
-	python3 -c '
-import ipaddress, sys
+	"$PYTHON" -c '
+import ipaddress, re, sys
+s = sys.argv[1]
+if not re.fullmatch(r"[0-9a-fA-F:.]+", s):
+    sys.exit(1)
 try:
-    a = ipaddress.ip_address(sys.argv[1])
+    a = ipaddress.ip_address(s)
 except ValueError:
+    sys.exit(1)
+if str(a) != s:
     sys.exit(1)
 if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local:
     sys.exit(1)
-' "$1" 2>/dev/null
+' "$1"
 }
 
 if ! ok_ip "$IP"; then
 	echo "spikes402-ssh-allow: need a unicast IP" >&2
 	exit 2
 fi
+# Strict pattern: do not use [ -gt ], which wraps on a huge number in dash.
 case "$SEC" in
-	""|*[!0-9]*) echo "spikes402-ssh-allow: timeout must be 1..120" >&2; exit 2 ;;
+	[1-9]|[1-9][0-9]|1[0-1][0-9]|120) ;;
+	*) echo "spikes402-ssh-allow: timeout must be 1..120" >&2; exit 2 ;;
 esac
-if [ "$SEC" -lt 1 ] || [ "$SEC" -gt 120 ]; then
-	echo "spikes402-ssh-allow: timeout must be 1..120" >&2
-	exit 2
-fi
 
-# IPv4 and IPv6 live in separate sets (an IPv4-mapped string is IPv4).
+# IPv4 and IPv6 live in separate sets (an IPv4-mapped string is rejected
+# above, because it is not canonical).
 case "$IP" in
 	*:*) SET=ssh_allow6 ;;
 	*) SET=ssh_allow ;;
 esac
 
-exec nft add element inet spikes402 "$SET" "{ $IP timeout ${SEC}s }"
+logger -t spikes402-ssh-allow -- "allow $IP ${SEC}s" 2>/dev/null || true
+exec "$NFT" add element inet spikes402 "$SET" "{ $IP timeout ${SEC}s }"

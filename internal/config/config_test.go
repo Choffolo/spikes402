@@ -496,23 +496,17 @@ func TestSSHGateConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid: %v", err)
 	}
-	if c.SSHGate == nil || c.SSHGate.Port != 22 || c.SSHGate.AllowSeconds != 120 ||
-		c.SSHGate.Price.BaseSats != 10 || c.SSHGate.RequireWatcher == nil || !*c.SSHGate.RequireWatcher {
+	if c.SSHGate == nil || c.SSHGate.AllowSeconds != 120 || c.SSHGate.Price.BaseSats != 10 {
 		t.Fatalf("valid: %+v", c.SSHGate)
 	}
 	for _, bad := range []string{
 		`,"ssh_gate":{}}`,
 		`,"ssh_gate":{"helper":"relative"}}`,
 		`,"ssh_gate":{"helper":"/usr/bin/true","allow_seconds":121}}`,
-		`,"ssh_gate":{"helper":"/usr/bin/true","port":0}}`,
+		`,"ssh_gate":{"helper":"/usr/bin/true","port":22}}`,
+		`,"ssh_gate":{"helper":"/usr/bin/true","require_watcher":false}}`,
+		`,"ssh_gate":{"helper":"/usr/bin/true","invoice_limits":{}}}`,
 	} {
-		// port 0 is filled to 22, so the last one should actually be accepted.
-		if strings.Contains(bad, `"port":0`) {
-			if _, err := load(t, base+bad); err != nil {
-				t.Errorf("port 0 should default: %v", err)
-			}
-			continue
-		}
 		if _, err := load(t, base+bad); err == nil {
 			t.Errorf("accepted: %s", bad)
 		}

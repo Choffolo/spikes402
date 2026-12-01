@@ -1,51 +1,61 @@
 #!/bin/sh
-# Report sshd successes and failures to the local Spikes402 proxy, and
-# send a heartbeat so the gate can fail closed if this process dies.
-# Reads /var/log/auth.log (or journalctl -u ssh if --journal).
+# Optional reporter: sshd success and failure to the local Spikes402
+# proxy, so a real login can reset that account+network counter. The
+# gate does not require this process.
 #
-# Usage: spikes402-ssh-watch [--url http://127.0.0.1:8402] [--journal]
+# Usage: spikes402-ssh-watch [--url http://127.0.0.1:8402] [--auth-log]
+# Default: journalctl -fu ssh
 set -eu
+PYTHON=/usr/bin/python3
 URL=http://127.0.0.1:8402
-JOURNAL=0
+AUTHLOG=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--url) URL=$2; shift 2 ;;
-		--journal) JOURNAL=1; shift ;;
-		*) echo "usage: spikes402-ssh-watch [--url http://127.0.0.1:8402] [--journal]" >&2; exit 2 ;;
+		--auth-log) AUTHLOG=1; shift ;;
+		*) echo "usage: spikes402-ssh-watch [--url http://127.0.0.1:8402] [--auth-log]" >&2; exit 2 ;;
 	esac
 done
 
-beat() { curl -sS -o /dev/null -X POST "$URL/.spikes402/ssh-heartbeat" || true; }
-report() {
-	# $1 user $2 ip $3 success (true/false)
-	payload=$(python3 -c 'import json,sys; print(json.dumps({"username":sys.argv[1],"ip":sys.argv[2],"success":sys.argv[3]=="true"}))' "$1" "$2" "$3")
-	curl -sS -o /dev/null -H "Content-Type: application/json" -X POST "$URL/.spikes402/ssh-outcome" \
-		-d "$payload" || true
+# Strict username and address: a crafted syslog line cannot inject a
+# JSON string or an nft token. "invalid user" is matched before the
+# generic "for <user> from" form, so the username is not the word
+# "invalid".
+parse() {
+	"$PYTHON" -c '
+import json, re, sys, urllib.request
+
+url = sys.argv[1].rstrip("/") + "/.spikes402/ssh-outcome"
+user_re = r"(?P<user>[A-Za-z0-9._@-]{1,256})"
+ip_re = r"(?P<ip>[0-9a-fA-F:.]+)"
+pats = [
+    ("ok",   re.compile(r"Accepted \S+ for " + user_re + r" from " + ip_re + r"(?:\s|$)")),
+    ("fail", re.compile(r"Failed \S+ for invalid user " + user_re + r" from " + ip_re + r"(?:\s|$)")),
+    ("fail", re.compile(r"Failed \S+ for " + user_re + r" from " + ip_re + r"(?:\s|$)")),
+    ("fail", re.compile(r"Invalid user " + user_re + r" from " + ip_re + r"(?:\s|$)")),
+]
+
+def report(user, ip, ok):
+    body = json.dumps({"username": user, "ip": ip, "success": ok}).encode()
+    req = urllib.request.Request(url, data=body, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception:
+        pass
+
+for line in sys.stdin:
+    for kind, pat in pats:
+        m = pat.search(line)
+        if not m:
+            continue
+        report(m.group("user"), m.group("ip"), kind == "ok")
+        break
+' "$URL"
 }
 
-beat
-# heartbeat every minute
-( while :; do sleep 60; beat; done ) &
-
-# Patterns are the usual OpenSSH syslog lines.
-# Accepted publickey for debian from 192.0.2.1
-# Failed publickey for debian from 192.0.2.1
-filter() {
-	grep --line-buffered -E "sshd\\[.*\\]: (Accepted|Failed) " | while IFS= read -r line; do
-		user=$(printf "%s\n" "$line" | sed -n "s/.* for \\([^ ]*\\) from .*/\\1/p")
-		ip=$(printf "%s\n" "$line" | sed -n "s/.* from \\([^ ]*\\) .*/\\1/p")
-		# drop port if present ("from 1.2.3.4 port 1234")
-		ip=${ip%% *}
-		[ -n "$user" ] && [ -n "$ip" ] || continue
-		case "$line" in
-			*Accepted*) report "$user" "$ip" true ;;
-			*Failed*) report "$user" "$ip" false ;;
-		esac
-	done
-}
-
-if [ "$JOURNAL" = 1 ]; then
-	journalctl -u ssh -u sshd -f -o cat | filter
+if [ "$AUTHLOG" = 1 ]; then
+	exec /usr/bin/tail -n0 -F /var/log/auth.log | parse
 else
-	tail -n0 -F /var/log/auth.log | filter
+	exec /usr/bin/journalctl -fu ssh -o cat | parse
 fi

@@ -21,10 +21,11 @@ Do not turn this on remotely if you have no other way into the machine.
    password but is not locked. Keep a console password, if you need
    one, off the server.
 2. Install the helper, the sudoers rule, the nftables snippet, the
-   fail2ban action, the watcher, and the break-glass script (see below).
-   Start the watcher so new knocks are not refused after the grace
-   period (`require_watcher` defaults to true). The unprivileged proxy
-   runs the helper as `sudo -n /usr/local/sbin/spikes402-ssh-allow`.
+   fail2ban action, and the break-glass script (see below). The
+   unprivileged proxy runs the helper as
+   `sudo -n /usr/local/sbin/spikes402-ssh-allow`. The watcher is
+   optional: it only reports sshd success and failure so a real login
+   can reset that account's counter.
 3. Set `ssh_gate` in the Spikes402 config and restart the proxy. **Leave
    port 22 open to the world for this step.** Open
    `https://your-site/.spikes402/ssh`, compute the proof (or pay), and
@@ -42,10 +43,10 @@ Do not turn this on remotely if you have no other way into the machine.
 |---|---|
 | `spikes402-ssh-allow` | Privileged helper (install to `/usr/local/sbin`, mode 0755, root-owned). The proxy calls `sudo -n` with `<ip> <seconds>` only. |
 | `sudoers` | Install as `/etc/sudoers.d/spikes402-ssh` after replacing the user name; check with `visudo -c`. |
-| `nftables.conf` | Timed allow/ban sets and the input hook (priority −10). Ban is checked before allow. Edit `dport 22` if SSH is not on port 22, and keep it in sync with `ssh_gate.port`. |
+| `nftables.conf` | Timed allow/ban/open sets and the input hook (priority −10). Ban is checked before allow and before a break-glass open. Edit `dport 22` if SSH is not on port 22. |
 | `spikes402-ssh-ban`, `nft-ssh-ban.conf`, `jail.d-sshd.local` | fail2ban writes the ban set, so a banned address stays blocked after a knock. |
-| `spikes402-ssh-watch` | Reports sshd success/failure to the proxy and sends a heartbeat. |
-| `spikes402-ssh-breakglass` | Console-only: allow one IP, or open port 22, for 15 minutes. |
+| `spikes402-ssh-watch` | Optional. Reports sshd success/failure to the proxy (`journalctl -fu ssh` by default). |
+| `spikes402-ssh-breakglass` | Console-only: allow one IP, or open port 22, for 15 minutes (nft timeout, no background timer). |
 
 Copy the helper, the ban script, and the break-glass script to
 `/usr/local/sbin`. Install `sudoers` as `/etc/sudoers.d/spikes402-ssh`
@@ -59,7 +60,9 @@ nft -f /path/to/nftables.conf
 ```
 
 Do not `flush table inet spikes402` before the table exists: that fails
-on first start.
+on first start. Re-applying the table (delete, then `nft -f`) drops
+any live allows and bans. Existing TCP sessions stay up until they
+close.
 
 ### UFW
 
@@ -69,24 +72,30 @@ in a container or on a kernel that lacks `xt_LOG` / `xt_limit`, turn
 **logging off** first (`ufw logging off`). Otherwise UFW can leave
 `INPUT DROP` without loading the 22/80/443 allows.
 
+### Docker
+
+SSH gating is not supported when the proxy runs in Docker (or another
+container network). The helper has to change the host's nftables, and
+the client IP the proxy sees is often a bridge address, not the
+address that will connect to SSH. Run the proxy on the host.
+
 ### Config
 
 ```json
 "ssh_gate": {
   "helper": "/usr/local/sbin/spikes402-ssh-allow",
-  "port": 22,
   "allow_seconds": 120,
   "price": { "base_sats": 10 }
 }
 ```
 
-`price` is optional (off if omitted). Invoice limits default to the
-same caps as login invoices and still go through the node guard, so
-login and SSH together cannot flood the node. The page is at
+`price` is optional (off if omitted). SSH invoices use
+`login_invoice_limits` and still go through the node guard, so login
+and SSH together cannot flood the node. The page is at
 `/.spikes402/ssh`. API: `POST /.spikes402/ssh-challenge` and
 `ssh-redeem` with `Authorization: PoW …` or `L402 …`, same puzzle
-shape as login. The watcher posts to `/.spikes402/ssh-outcome` and
-`ssh-heartbeat` from loopback only.
+shape as login. The optional watcher posts to
+`/.spikes402/ssh-outcome` from loopback only.
 
 The client IP is the TCP address, or `client_ip_header` from a
 `trusted_proxies` hop. It must be the same address that will connect
@@ -99,7 +108,7 @@ From the provider console only:
 
 ```sh
 spikes402-ssh-breakglass allow 203.0.113.9
-spikes402-ssh-breakglass open     # 15 minutes, then it closes
+spikes402-ssh-breakglass open     # 15 minutes (nft timeout)
 spikes402-ssh-breakglass status
 ```
 

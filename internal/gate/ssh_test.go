@@ -2,6 +2,7 @@ package gate
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,8 +17,6 @@ import (
 	"github.com/Choffolo/spikes402/internal/lightning"
 	"github.com/Choffolo/spikes402/pow"
 )
-
-func boolPtr(v bool) *bool { return &v }
 
 type sshFixture struct {
 	gate     *Gate
@@ -37,8 +36,7 @@ func newSSHFixture(t *testing.T) *sshFixture {
 		Next:                http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 		ChallengesPerMinute: 1000, MaxInvoicesPerMinute: 6000, MaxPendingInvoices: 1000,
 		SSHGate: &SSHGate{
-			Helper:         "/usr/bin/true",
-			RequireWatcher: boolPtr(false),
+			Helper: "/usr/bin/true",
 		},
 		SSHAllow: func(ip string, seconds int) error {
 			if f.allowErr != nil {
@@ -49,7 +47,6 @@ func newSSHFixture(t *testing.T) *sshFixture {
 		},
 	})
 	f.gate.now = func() time.Time { return f.now }
-	f.gate.sshStart.Store(f.now.Unix())
 	f.gate.sshParams = func(level int) pow.Params {
 		return pow.Params{Algorithm: pow.Argon2id, Difficulty: min(level-LoginBaseLevel, 2), MemoryMiB: 8}
 	}
@@ -183,32 +180,6 @@ func TestSSHPageAndScript(t *testing.T) {
 	}
 }
 
-func TestSSHWatcherFailClosed(t *testing.T) {
-	f := newSSHFixture(t)
-	f.gate.opt.SSHGate.RequireWatcher = boolPtr(true)
-	f.gate.opt.SSHGate.WatcherGrace = 120
-	f.gate.sshStart.Store(f.now.Add(-3 * time.Minute).Unix())
-	rec := f.do(sshJSON(http.MethodPost, SSHChallengePath, "192.0.2.10", `{"username":"debian"}`))
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "watcher") {
-		t.Fatalf("got %d %s, want 503 about the watcher", rec.Code, rec.Body)
-	}
-	// A loopback heartbeat reopens knocks.
-	hb := httptest.NewRequest(http.MethodPost, SSHHeartbeatPath, nil)
-	hb.RemoteAddr = "127.0.0.1:9"
-	if rec := f.do(hb); rec.Code != http.StatusNoContent {
-		t.Fatalf("heartbeat: %d", rec.Code)
-	}
-	if rec := f.do(sshJSON(http.MethodPost, SSHChallengePath, "192.0.2.10", `{"username":"debian"}`)); rec.Code != http.StatusOK {
-		t.Fatalf("after beat: %d %s", rec.Code, rec.Body)
-	}
-	// A heartbeat from a public address is ignored.
-	bad := httptest.NewRequest(http.MethodPost, SSHHeartbeatPath, nil)
-	bad.RemoteAddr = "192.0.2.10:9"
-	if rec := f.do(bad); rec.Code != http.StatusForbidden {
-		t.Fatalf("public heartbeat: %d", rec.Code)
-	}
-}
-
 func TestSSHOutcomeResetsPair(t *testing.T) {
 	f := newSSHFixture(t)
 	ch := f.challenge(t, "debian", "192.0.2.10")
@@ -263,15 +234,13 @@ func TestCheckSSHGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	good := &SSHGate{Helper: "/usr/local/sbin/spikes402-ssh-allow"}
-	if err := CheckSSHGate(good); err != nil || good.Port != 22 || good.AllowSeconds != 120 || !*good.RequireWatcher {
+	if err := CheckSSHGate(good); err != nil || good.AllowSeconds != 120 {
 		t.Fatalf("%+v %v", good, err)
 	}
 	for _, bad := range []*SSHGate{
 		{Helper: "relative/path"},
-		{Helper: "/usr/bin/true", Port: 70000},
 		{Helper: "/usr/bin/true", AllowSeconds: 121},
 		{Helper: "/tmp/../etc/passwd"},
-		{Helper: "/usr/bin/true", WatcherGrace: 1},
 	} {
 		if err := CheckSSHGate(bad); err == nil {
 			t.Errorf("accepted %+v", bad)
@@ -295,14 +264,43 @@ func TestSSHHelperScriptValidates(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("helper is a POSIX shell script")
 	}
-	script, err := filepath.Abs(filepath.Join("..", "..", "contrib", "ssh-gating", "spikes402-ssh-allow"))
+	if _, err := os.Stat("/usr/bin/python3"); err != nil {
+		t.Skip("need /usr/bin/python3")
+	}
+	src, err := filepath.Abs(filepath.Join("..", "..", "contrib", "ssh-gating", "spikes402-ssh-allow"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(script); err != nil {
+	raw, err := os.ReadFile(src)
+	if err != nil {
 		t.Skip("helper script not present in this checkout")
 	}
-	// A relative path from internal/gate to contrib.
+	dir := t.TempDir()
+	logf := filepath.Join(dir, "nft.log")
+	fake := filepath.Join(dir, "nft")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$NFT_LOG\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "spikes402-ssh-allow")
+	rewritten := strings.ReplaceAll(string(raw), "/usr/sbin/nft", fake)
+	if rewritten == string(raw) {
+		t.Fatal("helper does not call /usr/sbin/nft")
+	}
+	if err := os.WriteFile(script, []byte(rewritten), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (ok bool, log string) {
+		_ = os.Remove(logf)
+		cmd := exec.Command(script, args...)
+		cmd.Env = append(os.Environ(), "NFT_LOG="+logf)
+		err := cmd.Run()
+		b, _ := os.ReadFile(logf)
+		return err == nil, string(b)
+	}
+	ok, log := run("192.0.2.10", "30")
+	if !ok || !strings.Contains(log, "192.0.2.10") || !strings.Contains(log, "30s") {
+		t.Fatalf("positive: ok=%v log=%q", ok, log)
+	}
 	for _, args := range [][]string{
 		{},
 		{"not-an-ip", "30"},
@@ -310,16 +308,99 @@ func TestSSHHelperScriptValidates(t *testing.T) {
 		{"224.0.0.1", "30"},
 		{"192.0.2.1", "0"},
 		{"192.0.2.1", "121"},
+		{"192.0.2.1", "00030"},
 		{"192.0.2.1", "nope"},
+		{"192.0.2.1", "99999999999999999999"},
+		{"2001:db8::1%eth0", "30"},
+		{"2001:db8::1%x };flush ruleset;{", "30"},
 	} {
-		cmd := execHelper(script, args...)
-		if err := cmd; err == nil {
-			t.Errorf("accepted %v", args)
+		ok, log := run(args...)
+		if ok || log != "" {
+			t.Errorf("accepted %v log=%q", args, log)
+		}
+	}
+
+	banSrc := filepath.Join(filepath.Dir(src), "spikes402-ssh-ban")
+	banRaw, err := os.ReadFile(banSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ban := filepath.Join(dir, "spikes402-ssh-ban")
+	if err := os.WriteFile(ban, []byte(strings.ReplaceAll(string(banRaw), "/usr/sbin/nft", fake)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runBan := func(args ...string) (ok bool, log string) {
+		_ = os.Remove(logf)
+		cmd := exec.Command(ban, args...)
+		cmd.Env = append(os.Environ(), "NFT_LOG="+logf)
+		err := cmd.Run()
+		b, _ := os.ReadFile(logf)
+		return err == nil, string(b)
+	}
+	ok, log = runBan("add", "192.0.2.10", "-1")
+	if !ok || !strings.Contains(log, "192.0.2.10") || strings.Contains(log, "timeout") {
+		t.Fatalf("permanent ban: ok=%v log=%q", ok, log)
+	}
+	ok, log = runBan("add", "192.0.2.10", "600")
+	if !ok || !strings.Contains(log, "timeout 600s") {
+		t.Fatalf("timed ban: ok=%v log=%q", ok, log)
+	}
+	for _, args := range [][]string{
+		{"add", "192.0.2.10", "0"},
+		{"add", "192.0.2.10", "99999999999999999999"},
+		{"add", "2001:db8::1%x };flush ruleset;{", "30"},
+	} {
+		ok, log := runBan(args...)
+		if ok || log != "" {
+			t.Errorf("ban accepted %v log=%q", args, log)
 		}
 	}
 }
 
-func execHelper(script string, args ...string) error {
-	cmd := exec.Command(script, args...)
-	return cmd.Run()
+func TestSSHOutcomeRejectsForwarded(t *testing.T) {
+	f := newSSHFixture(t)
+	_, loop, err := net.ParseCIDR("127.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.gate.opt.TrustedProxies = []*net.IPNet{loop}
+	f.gate.opt.ClientIPHeader = "X-Forwarded-For"
+
+	body := `{"username":"debian","ip":"192.0.2.10","success":true}`
+	spoof := httptest.NewRequest(http.MethodPost, SSHOutcomePath, strings.NewReader(body))
+	spoof.Header.Set("Content-Type", "application/json")
+	spoof.RemoteAddr = "127.0.0.1:9"
+	spoof.Header.Set("X-Forwarded-For", "192.0.2.10")
+	if rec := f.do(spoof); rec.Code != http.StatusForbidden {
+		t.Fatalf("forwarded: %d %s", rec.Code, rec.Body)
+	}
+
+	direct := httptest.NewRequest(http.MethodPost, SSHOutcomePath, strings.NewReader(body))
+	direct.Header.Set("Content-Type", "application/json")
+	direct.RemoteAddr = "127.0.0.1:9"
+	if rec := f.do(direct); rec.Code != http.StatusNoContent {
+		t.Fatalf("direct: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSSHClientIPRejectsTrustedProxy(t *testing.T) {
+	f := newSSHFixture(t)
+	_, proxy, err := net.ParseCIDR("10.0.0.1/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.gate.opt.TrustedProxies = []*net.IPNet{proxy}
+	f.gate.opt.ClientIPHeader = "X-Forwarded-For"
+
+	// The TCP peer is the proxy and no further hop is present.
+	rec := f.do(sshJSON(http.MethodPost, SSHChallengePath, "10.0.0.1", `{"username":"debian"}`))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("proxy as client: %d %s", rec.Code, rec.Body)
+	}
+
+	r := sshJSON(http.MethodPost, SSHChallengePath, "10.0.0.1", `{"username":"debian"}`)
+	r.Header.Set("X-Forwarded-For", "192.0.2.10")
+	if rec := f.do(r); rec.Code != http.StatusOK {
+		t.Fatalf("real client behind proxy: %d %s", rec.Code, rec.Body)
+	}
 }

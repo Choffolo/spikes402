@@ -113,7 +113,7 @@ func main() {
 			sshState = s
 			sshState.StartPersisting(context.Background(), cfg.StateDir, secret)
 		}
-		log.Printf("SSH gating on port %d, allow %ds, fail closed", cfg.SSHGate.Port, cfg.SSHGate.AllowSeconds)
+		log.Printf("SSH gating on, allow %ds, fail closed", cfg.SSHGate.AllowSeconds)
 	}
 
 	mux := http.NewServeMux()

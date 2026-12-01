@@ -36,9 +36,14 @@
     return Promise.all([Promise.race(argon).then(function (v) { argonW.forEach(function (k) { try { k(); } catch (e) {} }); return v; }), pre]);
   }
   function say(t) { status.textContent = t || ""; }
+  function asJSON(r) {
+    return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
+  }
   function post(path, body) {
-    return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin" })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; }); });
+    return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin" }).then(asJSON);
+  }
+  function redeem(auth) {
+    return fetch("/.spikes402/ssh-redeem", { method: "POST", headers: { Authorization: auth }, credentials: "same-origin" }).then(asJSON);
   }
 
   form.addEventListener("submit", function (e) {
@@ -53,7 +58,7 @@
       if (ch.price_sats > 0 && payBtn) { payBtn.hidden = false; payBtn.textContent = "Pay " + ch.price_sats + " sats instead"; }
       say("Computing the proof (this can take a few seconds)…");
       return solve(ch).then(function (r) {
-        return post("/.spikes402/ssh-redeem", { authorization: "PoW " + ch.challenge + ":" + r[0] + ":" + r[1] });
+        return redeem("PoW " + ch.challenge + ":" + r[0] + ":" + r[1]);
       }).then(function (red) {
         if (!red || !red.ok || !red.body.ok) { say("The proof was not accepted (" + ((red && (red.body.error || red.status)) || "error") + ")."); return; }
         say("Your address " + red.body.ip + " may try SSH for " + red.body.allow_seconds + " seconds. Your key is still required.");
@@ -77,7 +82,7 @@
       var tries = 0;
       (function poll() {
         if (tries++ > 60) { say("The invoice expired. Please try again."); return; }
-        post("/.spikes402/ssh-redeem", { authorization: "L402 " + token }).then(function (red) {
+        redeem("L402 " + token).then(function (red) {
           if (red.ok && red.body.ok) {
             say("Your address " + red.body.ip + " may try SSH for " + red.body.allow_seconds + " seconds. Your key is still required.");
             return;

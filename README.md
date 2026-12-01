@@ -847,8 +847,10 @@ helper that adds that client IP to an nftables allow set for two minutes
 The next new connection pays the toll again. A fail2ban ban is stored in
 a second set and always wins over an allow.
 
-If the proxy, the helper, or (by default) the sshd log watcher cannot do
-its job, new knocks get `503` and no IP is added: SSH stays closed.
+If the proxy or the helper cannot do its job, the redeem gets `503` and
+no IP is added: SSH stays closed. The optional sshd log watcher only
+reports successes and failures so a real login can reset that
+account's counter; the gate does not depend on it.
 
 The install order is mandatory, because a closed door with no other way
 in is a lock-out. Follow [contrib/ssh-gating/README.md](contrib/ssh-gating/README.md)
@@ -858,7 +860,6 @@ test a knock **while port 22 is still open**, then apply the default deny.
 ```json
 "ssh_gate": {
   "helper": "/usr/local/sbin/spikes402-ssh-allow",
-  "port": 22,
   "allow_seconds": 120,
   "price": { "base_sats": 10 }
 }
@@ -866,8 +867,9 @@ test a knock **while port 22 is still open**, then apply the default deny.
 
 The page is at `/.spikes402/ssh`. The same knock is also available as
 `spikes402-ssh-open -url https://your-site -user debian`. Paying is off
-unless `price` is set. Invoice limits default to the same caps as login
-invoices, on top of the node guard.
+unless `price` is set. SSH invoices use `login_invoice_limits`, on top
+of the node guard. This is not supported when the proxy runs in Docker:
+see [contrib/ssh-gating/README.md](contrib/ssh-gating/README.md).
 
 ## The 402 page (for people)
 

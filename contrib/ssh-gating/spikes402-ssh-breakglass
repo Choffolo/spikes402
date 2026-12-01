@@ -4,48 +4,56 @@
 #   spikes402-ssh-breakglass allow <ip>     # 15 minutes for one address
 #   spikes402-ssh-breakglass open           # 15 minutes, port 22 from anywhere
 #   spikes402-ssh-breakglass status
+# "open" adds port 22 to the ssh_open set (timeout 900s). A ban still wins.
+# There is no background timer: nft expires the element.
 set -eu
+
+NFT=/usr/sbin/nft
+PYTHON=/usr/bin/python3
 WINDOW=900
 cmd=${1:-}
 ip=${2:-}
-log() { logger -t spikes402-ssh-breakglass -- "$*"; echo "$*"; }
+log() { logger -t spikes402-ssh-breakglass -- "$*" 2>/dev/null || true; echo "$*"; }
+
+ok_ip() {
+	"$PYTHON" -c '
+import ipaddress, re, sys
+s = sys.argv[1]
+if not re.fullmatch(r"[0-9a-fA-F:.]+", s):
+    sys.exit(1)
+try:
+    a = ipaddress.ip_address(s)
+except ValueError:
+    sys.exit(1)
+if str(a) != s:
+    sys.exit(1)
+if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local:
+    sys.exit(1)
+' "$1"
+}
 
 set_for() {
-	python3 -c 'import ipaddress,sys; a=ipaddress.ip_address(sys.argv[1]);
-print("ssh_allow6" if a.version==6 else "ssh_allow")' "$1"
+	"$PYTHON" -c '
+import ipaddress, sys
+a = ipaddress.ip_address(sys.argv[1])
+print("ssh_allow6" if a.version == 6 else "ssh_allow")
+' "$1"
 }
 
 case "$cmd" in
 	allow)
+		ok_ip "$ip" || { echo "spikes402-ssh-breakglass: need a unicast IP" >&2; exit 2; }
 		SET=$(set_for "$ip")
-		# The helper caps timeouts at 120s; break-glass needs 15 minutes,
-		# so write the set directly after the same unicast check.
-		python3 -c '
-import ipaddress, sys
-a = ipaddress.ip_address(sys.argv[1])
-if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local:
-    sys.exit(1)
-' "$ip"
-		nft delete element inet spikes402 "$SET" "{ $ip }" 2>/dev/null || true
-		nft add element inet spikes402 "$SET" "{ $ip timeout ${WINDOW}s }"
+		"$NFT" delete element inet spikes402 "$SET" "{ $ip }" 2>/dev/null || true
+		"$NFT" add element inet spikes402 "$SET" "{ $ip timeout ${WINDOW}s }"
 		log "break-glass allow $ip for ${WINDOW}s"
 		;;
 	open)
-		# Temporary world-open of port 22 only (priority before the gate).
-		nft -f - <<RULES
-table inet spikes402 {
-	chain breakglass {
-		type filter hook input priority -11; policy accept;
-		tcp dport 22 accept
-	}
-}
-RULES
+		"$NFT" add element inet spikes402 ssh_open "{ 22 timeout ${WINDOW}s }"
 		log "break-glass OPEN port 22 to the world for ${WINDOW}s"
-		# Close even if this console session ends.
-		nohup sh -c "sleep $WINDOW && nft delete chain inet spikes402 breakglass && logger -t spikes402-ssh-breakglass -- 'break-glass closed after ${WINDOW}s'" >/dev/null 2>&1 &
 		;;
 	status)
-		nft list table inet spikes402
+		"$NFT" list table inet spikes402
 		;;
 	*)
 		echo "usage: spikes402-ssh-breakglass allow <ip> | open | status" >&2

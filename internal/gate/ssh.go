@@ -38,19 +38,14 @@ const (
 	SSHPagePath      = ReservedPrefix + "ssh"
 	SSHScriptPath    = ReservedPrefix + "ssh.js"
 	SSHOutcomePath   = ReservedPrefix + "ssh-outcome"
-	SSHHeartbeatPath = ReservedPrefix + "ssh-heartbeat"
 
-	sshDefaultPort    = 22
-	sshDefaultAllow   = 120
-	sshMaxAllow       = 120
-	sshInvoiceMemo    = "SSH attempt"
-	sshArgonMaxMiB    = 128
-	sshPrefixSlots    = 2
-	sshWatcherStale   = 2 * time.Minute
-	sshHelperTimeout  = 3 * time.Second
-	sshMaxUsername    = 256
-	errNoSSHInvoice   = "no invoice right now; solve the proof-of-work instead"
-	errSSHWatcherDown = "SSH gate is closed: the login watcher is not reporting; retry shortly"
+	sshDefaultAllow  = 120
+	sshMaxAllow      = 120
+	sshInvoiceMemo   = "SSH attempt"
+	sshPrefixSlots   = 2
+	sshHelperTimeout = 3 * time.Second
+	sshMaxUsername   = 256
+	errNoSSHInvoice  = "no invoice right now; solve the proof-of-work instead"
 )
 
 // SSHGate is the optional ssh_gate config object. Nil means the feature
@@ -60,9 +55,6 @@ type SSHGate struct {
 	// The proxy, which runs unprivileged, only execs this binary with an
 	// IP and a timeout in seconds.
 	Helper string `json:"helper"`
-	// Port is the SSH port the nftables rules should match (default 22).
-	// The proxy itself does not listen on this port.
-	Port int `json:"port,omitempty"`
 	// AllowSeconds is how long a new connection may be opened after a
 	// successful redeem (default 120, at most 120). An already established
 	// session stays up through ordinary connection tracking.
@@ -70,17 +62,6 @@ type SSHGate struct {
 	// Price, if set with a positive base_sats, lets one attempt be paid
 	// for instead of worked for, with the same doubling as login_price.
 	Price *LoginPrice `json:"price,omitempty"`
-	// InvoiceLimits cap SSH invoices; 0 means the same defaults as
-	// login_invoice_limits. They sit on top of the node guard.
-	InvoiceLimits LoginInvoiceLimits `json:"invoice_limits,omitempty"`
-	// RequireWatcher, if nil, defaults to true: after WatcherGrace,
-	// new knocks get 503 unless a loopback heartbeat or outcome has
-	// arrived recently, so an attacker cannot silence escalation by
-	// stopping the watcher. Tests may set it to false.
-	RequireWatcher *bool `json:"require_watcher,omitempty"`
-	// WatcherGrace is how long after start (and after the last beat)
-	// the watcher may be silent, in seconds (default 120).
-	WatcherGrace int `json:"watcher_grace_seconds,omitempty"`
 }
 
 func sshHelperPathOK(p string) bool {
@@ -104,12 +85,6 @@ func CheckSSHGate(g *SSHGate) error {
 	if !sshHelperPathOK(g.Helper) {
 		return errors.New(`"ssh_gate.helper" must be an absolute, clean path to spikes402-ssh-allow`)
 	}
-	if g.Port == 0 {
-		g.Port = sshDefaultPort
-	}
-	if g.Port < 1 || g.Port > 65535 {
-		return errors.New(`"ssh_gate.port" must be between 1 and 65535`)
-	}
 	if g.AllowSeconds == 0 {
 		g.AllowSeconds = sshDefaultAllow
 	}
@@ -119,26 +94,7 @@ func CheckSSHGate(g *SSHGate) error {
 	if err := CheckLoginPrice(g.Price); err != nil {
 		return fmt.Errorf(`"ssh_gate.price": %v`, err)
 	}
-	lim, err := g.InvoiceLimits.WithDefaults()
-	if err != nil {
-		return fmt.Errorf(`"ssh_gate.invoice_limits": %v`, err)
-	}
-	g.InvoiceLimits = lim
-	if g.RequireWatcher == nil {
-		v := true
-		g.RequireWatcher = &v
-	}
-	if g.WatcherGrace == 0 {
-		g.WatcherGrace = int(sshWatcherStale / time.Second)
-	}
-	if g.WatcherGrace < 10 || g.WatcherGrace > 3600 {
-		return errors.New(`"ssh_gate.watcher_grace_seconds" must be between 10 and 3600`)
-	}
 	return nil
-}
-
-func (c *SSHGate) requireWatcher() bool {
-	return c != nil && (c.RequireWatcher == nil || *c.RequireWatcher)
 }
 
 func sshSpentKey(id string) string { return "ssh:" + id }
@@ -149,30 +105,18 @@ func (g *Gate) sshEnabled() bool { return g.opt.SSHGate != nil && g.ssh != nil }
 
 func (g *Gate) sshClientIP(r *http.Request) (string, error) {
 	ip := g.clientIP(r)
-	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return "", errors.New("cannot determine client IP")
+	}
+	// Do not punch a hole for a trusted proxy itself: if the header
+	// walk stopped on a proxy address, that is not the SSH client.
+	if isTrusted(ip, g.opt.TrustedProxies) {
 		return "", errors.New("cannot determine client IP")
 	}
 	// The allow must be the address that will connect to SSH, never a
 	// value the client wrote itself (clientIP already ignores those).
 	return ip.String(), nil
 }
-
-func (g *Gate) sshWatcherOK() error {
-	if !g.opt.SSHGate.requireWatcher() {
-		return nil
-	}
-	grace := time.Duration(g.opt.SSHGate.WatcherGrace) * time.Second
-	last := g.sshBeat.Load()
-	if last == 0 {
-		last = g.sshStart.Load()
-	}
-	if last == 0 || g.now().Unix()-last <= int64(grace/time.Second) {
-		return nil
-	}
-	return errors.New(errSSHWatcherDown)
-}
-
-func (g *Gate) markSSHBeat() { g.sshBeat.Store(g.now().Unix()) }
 
 func (g *Gate) newSSHChallenge(acct, net, ip string) (loginChallenge, error) {
 	now := g.now()
@@ -221,10 +165,6 @@ func (g *Gate) serveSSHChallenge(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := g.sshWatcherOK(); err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
-	}
 	ip, err := g.sshClientIP(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -256,7 +196,6 @@ func (g *Gate) serveSSHChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Add("WWW-Authenticate", fmt.Sprintf(`PoW challenge=%q, difficulty="%d", algorithm="argon2id", memory-mib="%d", precheck-difficulty="%d"`, ch.Challenge, ch.Difficulty, ch.MemoryMiB, ch.PreDifficulty))
 	json.NewEncoder(w).Encode(ch)
 }
 
@@ -267,33 +206,12 @@ func (g *Gate) serveSSHRedeem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := g.sshWatcherOK(); err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
-	}
 	ip, err := g.sshClientIP(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	cred := r.Header.Get("Authorization")
-	if cred == "" {
-		var body struct {
-			Authorization string `json:"authorization"`
-			Token         string `json:"token"`
-			Nonce         uint64 `json:"nonce"`
-			Pre           uint64 `json:"pre"`
-		}
-		if mt, _, e := mime.ParseMediaType(r.Header.Get("Content-Type")); e == nil && mt == "application/json" {
-			_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body)
-		}
-		switch {
-		case body.Authorization != "":
-			cred = body.Authorization
-		case body.Token != "":
-			cred = "PoW " + body.Token + ":" + strconv.FormatUint(body.Nonce, 10) + ":" + strconv.FormatUint(body.Pre, 10)
-		}
-	}
 	kind, rest, ok := strings.Cut(cred, " ")
 	if !ok || rest == "" {
 		http.Error(w, "missing proof", http.StatusPaymentRequired)
@@ -383,11 +301,11 @@ func (g *Gate) checkSSHWork(r *http.Request, cred, ip string) (claims, error) {
 		return claims{}, &busyError{http.StatusServiceUnavailable, time.Second, "busy checking proofs of work from your network, retry shortly"}
 	}
 	defer g.sshSlots.release(slot)
-	if !g.sshArgon.acquire(p.MemoryMiB, argonAcquireWait) {
+	if !g.loginArgon.acquire(p.MemoryMiB, argonAcquireWait) {
 		g.sshBusyUntil.Store(now.Unix() + loginBusyFor)
 		return claims{}, &busyError{http.StatusServiceUnavailable, time.Second, "busy checking proofs of work, retry shortly"}
 	}
-	defer g.sshArgon.release(p.MemoryMiB)
+	defer g.loginArgon.release(p.MemoryMiB)
 	if err := g.spent.beginLogin(key, time.Unix(c.Expires, 0), now, loginRetryAfter); err != nil {
 		return claims{}, err
 	}
@@ -471,7 +389,6 @@ func (g *Gate) serveSSHOutcome(w http.ResponseWriter, r *http.Request) {
 	fake.Header = fake.Header.Clone()
 	fake.Header.Del(g.opt.ClientIPHeader)
 	acct, netID := g.loginAccount(req.Username), g.loginNetwork(&fake)
-	g.markSSHBeat()
 	if req.Success {
 		g.ssh.succeeded(acct, netID, g.now())
 	} else {
@@ -480,29 +397,26 @@ func (g *Gate) serveSSHOutcome(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (g *Gate) serveSSHHeartbeat(w http.ResponseWriter, r *http.Request) {
-	if !g.sshLoopback(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	g.markSSHBeat()
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func (g *Gate) sshLoopback(r *http.Request) bool {
-	// The watcher and heartbeat must come from this machine, never from
-	// a forwarded header: ignore ClientIPHeader here.
+	// The watcher must come from this machine, never through a
+	// same-host reverse proxy: a forwarded request can have a
+	// loopback RemoteAddr. Refuse any client-IP header.
+	if r.Header.Get("X-Forwarded-For") != "" {
+		return false
+	}
+	if h := g.opt.ClientIPHeader; h != "" && r.Header.Get(h) != "" {
+		return false
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return false
 	}
 	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	if ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	cip := g.clientIP(r)
+	return cip != nil && cip.IsLoopback()
 }
 
 func (g *Gate) serveSSHReserved(w http.ResponseWriter, r *http.Request) {
@@ -515,8 +429,6 @@ func (g *Gate) serveSSHReserved(w http.ResponseWriter, r *http.Request) {
 		g.serveSSHPage(w, r)
 	case SSHScriptPath:
 		serveScript(w, r, sshJS)
-	case Argon2idWorkerPath:
-		serveScript(w, r, argon2idWorkerJS)
 	case SSHChallengePath:
 		g.serveSSHChallenge(w, r)
 	case SSHRedeemPath:
@@ -525,8 +437,6 @@ func (g *Gate) serveSSHReserved(w http.ResponseWriter, r *http.Request) {
 		g.serveSSHInvoice(w, r)
 	case SSHOutcomePath:
 		g.serveSSHOutcome(w, r)
-	case SSHHeartbeatPath:
-		g.serveSSHHeartbeat(w, r)
 	}
 }
 
