@@ -1,3 +1,21 @@
 body{font:17px/1.6 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;color:#1a1a1a}
 h1{display:flex;align-items:center;gap:.5rem;margin-bottom:.2rem}h1 img{width:2rem;height:2rem;flex:none}h1 a.logo-link{color:inherit;text-decoration:none;display:flex;flex:none}a{color:#c2570a}code,pre{background:#f4f1ec;padding:.1rem .3rem;border-radius:3px}
 pre{padding:.8rem;overflow:auto}.note{color:#555;font-size:.9rem}footer{margin-top:3rem;color:#555;font-size:.85rem}
+.wall-demo{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin:1rem 0;padding:.8rem;background:#f4f1ec;border-radius:3px}
+.wall-demo>div{flex:1;min-width:11rem}
+.wall-demo svg{width:4.5rem;height:4.5rem;flex:none;overflow:visible}
+.wall-demo .track{fill:none;stroke-linecap:round}
+.wall-demo .r1{stroke:#f7931a;stroke-width:2.6;stroke-dasharray:58 188}
+.wall-demo .r2{stroke:#f7931a;stroke-width:2.1;stroke-dasharray:40 135;opacity:.75}
+.wall-demo .r3{stroke:#222;stroke-width:1.7;stroke-dasharray:24 85;opacity:.4}
+.wall-demo .spin{transform-origin:36px 36px}
+.wall-demo svg.is-run .spin-a{animation:pow-spin 2.4s linear infinite}
+.wall-demo svg.is-run .spin-b{animation:pow-spin 1.6s linear infinite reverse}
+.wall-demo svg.is-run .spin-c{animation:pow-spin 1.1s linear infinite}
+.wall-demo .count{font-weight:650;font-size:1.15rem;letter-spacing:-.01em;line-height:1.2}
+.wall-demo .n{font-variant-numeric:tabular-nums}
+.wall-demo small{display:block;color:#555;font-size:.9rem}
+.wall-demo .hint{color:#7a4b00;margin:.15rem 0 0}
+.wall-demo figcaption{flex:1 1 100%;color:#555;font-size:.9rem;margin:0}
+@keyframes pow-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.wall-demo .spin{animation:none!important}}

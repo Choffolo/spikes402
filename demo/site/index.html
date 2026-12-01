@@ -23,6 +23,21 @@ Spikes402 never holds anyone's money.</p>
 <p>This page is free. The <a href="/premium/">premium section</a> is protected by
 Spikes402 itself: you will get an HTTP <code>402 Payment Required</code>, then you can pay 2 sats or solve a short puzzle.</p>
 <p class="note">This demo accepts a <strong>2 sats Lightning payment</strong> from any wallet, or a proof-of-work puzzle (about 8 seconds of one CPU core). The premium content is a short note, not a real paywalled product.</p>
+<p>The puzzle is honest. Concentric rings spin only while your computer is really hashing. You see a large attempt count, how many it usually takes, the hash rate and the time. There is no percentage and no “almost there”: a proof-of-work is a lottery, so a search can run past the average, and the page says so. A check appears only when a solution is found.</p>
+<figure class="wall-demo">
+<svg class="is-run" viewBox="0 0 72 72" width="72" height="72" aria-hidden="true">
+  <g class="spin spin-a"><circle class="track r1" cx="36" cy="36" r="30"/></g>
+  <g class="spin spin-b"><circle class="track r2" cx="36" cy="36" r="21.5"/></g>
+  <g class="spin spin-c"><circle class="track r3" cx="36" cy="36" r="13.5"/></g>
+</svg>
+<div>
+  <div class="count"><span class="n">30,400</span> attempts</div>
+  <small>usually about 16,384</small>
+  <small>8,000 hashes/s · 3.8 s · 4 threads</small>
+  <small class="hint">Past the average, still searching: this is normal</small>
+</div>
+<figcaption>A depiction of the wall, as it looks when a search runs past the average. On the real page the rings spin only while a worker is hashing. Try it in the <a href="/premium/">premium section</a>.</figcaption>
+</figure>
 <p>To pay from the browser, see <a href="/extension/">how to install the Spikes402 Wallet</a>.</p>
 
 <p>From a terminal, the example bot in the repository solves it for you:</p>

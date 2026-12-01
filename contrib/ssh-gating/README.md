@@ -23,9 +23,7 @@ Do not turn this on remotely if you have no other way into the machine.
 2. Install the helper, the sudoers rule, the nftables snippet, the
    fail2ban action, and the break-glass script (see below). The
    unprivileged proxy runs the helper as
-   `sudo -n /usr/local/sbin/spikes402-ssh-allow`. The watcher is
-   optional: it only reports sshd success and failure so a real login
-   can reset that account's counter.
+   `sudo -n /usr/local/sbin/spikes402-ssh-allow`.
 3. Set `ssh_gate` in the Spikes402 config and restart the proxy. **Leave
    port 22 open to the world for this step.** Open
    `https://your-site/.spikes402/ssh`, compute the proof (or pay), and
@@ -45,7 +43,6 @@ Do not turn this on remotely if you have no other way into the machine.
 | `sudoers` | Install as `/etc/sudoers.d/spikes402-ssh` after replacing the user name; check with `visudo -c`. |
 | `nftables.conf` | Timed allow/ban/open sets and the input hook (priority −10). Ban is checked before allow and before a break-glass open. Edit `dport 22` if SSH is not on port 22. |
 | `spikes402-ssh-ban`, `nft-ssh-ban.conf`, `jail.d-sshd.local` | fail2ban writes the ban set, so a banned address stays blocked after a knock. |
-| `spikes402-ssh-watch` | Optional. Reports sshd success/failure to the proxy. Default is `journalctl -fu ssh` (Debian's unit name); on other distributions the unit is often `sshd`. |
 | `spikes402-ssh-breakglass` | Console-only: allow one IP, or open port 22, for 15 minutes (nft timeout, no background timer). |
 
 Copy the helper, the ban script, and the break-glass script to
@@ -94,11 +91,8 @@ address that will connect to SSH. Run the proxy on the host.
 and SSH together cannot flood the node. The page is at
 `/.spikes402/ssh`. API: `POST /.spikes402/ssh-challenge` and
 `ssh-redeem` with `Authorization: PoW …` or `L402 …`, same puzzle
-shape as login. The optional watcher posts to
-`/.spikes402/ssh-outcome` from loopback only. It reads
-`journalctl -fu ssh` by default (Debian); elsewhere the unit is
-often `sshd`. The address in each event comes from the sshd log
-line (`from <ip> port <n>`).
+shape as login. The difficulty (or price) for an account and network
+goes down again on its own over time; nothing reads the sshd logs.
 
 The client IP is the TCP address, or `client_ip_header` from a
 `trusted_proxies` hop. It must be the same address that will connect

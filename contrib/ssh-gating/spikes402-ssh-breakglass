@@ -7,6 +7,8 @@
 # "open" adds port 22 to the ssh_open set (timeout 900s). A ban still wins.
 # There is no background timer: nft expires the element.
 set -eu
+# sudo keeps the caller's directory; python3 -I ignores it (and PYTHON*).
+cd /
 
 NFT=/usr/sbin/nft
 PYTHON=/usr/bin/python3
@@ -16,7 +18,7 @@ ip=${2:-}
 log() { logger -t spikes402-ssh-breakglass -- "$*" 2>/dev/null || true; echo "$*"; }
 
 ok_ip() {
-	"$PYTHON" -c '
+	"$PYTHON" -I -c '
 import ipaddress, re, sys
 s = sys.argv[1]
 if not re.fullmatch(r"[0-9a-fA-F:.]+", s):
@@ -33,7 +35,7 @@ if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local or get
 }
 
 set_for() {
-	"$PYTHON" -c '
+	"$PYTHON" -I -c '
 import ipaddress, sys
 a = ipaddress.ip_address(sys.argv[1])
 print("ssh_allow6" if a.version == 6 else "ssh_allow")
