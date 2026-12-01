@@ -27,7 +27,7 @@ except ValueError:
     sys.exit(1)
 if str(a) != s:
     sys.exit(1)
-if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local:
+if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local or getattr(a, "ipv4_mapped", None):
     sys.exit(1)
 ' "$1"
 }

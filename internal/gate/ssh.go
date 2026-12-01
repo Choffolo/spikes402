@@ -400,12 +400,12 @@ func (g *Gate) serveSSHOutcome(w http.ResponseWriter, r *http.Request) {
 func (g *Gate) sshLoopback(r *http.Request) bool {
 	// The watcher must come from this machine, never through a
 	// same-host reverse proxy: a forwarded request can have a
-	// loopback RemoteAddr. Refuse any client-IP header.
-	if r.Header.Get("X-Forwarded-For") != "" {
-		return false
-	}
-	if h := g.opt.ClientIPHeader; h != "" && r.Header.Get(h) != "" {
-		return false
+	// loopback RemoteAddr. Refuse any client-IP header, including
+	// a present-but-empty one (Header.Get would miss that).
+	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", g.opt.ClientIPHeader} {
+		if h != "" && len(r.Header.Values(h)) > 0 {
+			return false
+		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

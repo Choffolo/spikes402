@@ -313,6 +313,7 @@ func TestSSHHelperScriptValidates(t *testing.T) {
 		{"192.0.2.1", "99999999999999999999"},
 		{"2001:db8::1%eth0", "30"},
 		{"2001:db8::1%x };flush ruleset;{", "30"},
+		{"::ffff:192.0.2.10", "30"},
 	} {
 		ok, log := run(args...)
 		if ok || log != "" {
@@ -345,10 +346,14 @@ func TestSSHHelperScriptValidates(t *testing.T) {
 	if !ok || !strings.Contains(log, "timeout 600s") {
 		t.Fatalf("timed ban: ok=%v log=%q", ok, log)
 	}
+	ok, log = runBan("add", "192.0.2.10", "31536000")
+	if !ok || !strings.Contains(log, "192.0.2.10") || strings.Contains(log, "timeout") {
+		t.Fatalf("over-cap ban should be permanent: ok=%v log=%q", ok, log)
+	}
 	for _, args := range [][]string{
 		{"add", "192.0.2.10", "0"},
-		{"add", "192.0.2.10", "99999999999999999999"},
 		{"add", "2001:db8::1%x };flush ruleset;{", "30"},
+		{"add", "::ffff:192.0.2.10", "30"},
 	} {
 		ok, log := runBan(args...)
 		if ok || log != "" {
@@ -367,12 +372,19 @@ func TestSSHOutcomeRejectsForwarded(t *testing.T) {
 	f.gate.opt.ClientIPHeader = "X-Forwarded-For"
 
 	body := `{"username":"debian","ip":"192.0.2.10","success":true}`
-	spoof := httptest.NewRequest(http.MethodPost, SSHOutcomePath, strings.NewReader(body))
-	spoof.Header.Set("Content-Type", "application/json")
-	spoof.RemoteAddr = "127.0.0.1:9"
-	spoof.Header.Set("X-Forwarded-For", "192.0.2.10")
-	if rec := f.do(spoof); rec.Code != http.StatusForbidden {
-		t.Fatalf("forwarded: %d %s", rec.Code, rec.Body)
+	for _, h := range []struct{ k, v string }{
+		{"X-Forwarded-For", "192.0.2.10"},
+		{"X-Forwarded-For", ""}, // present but empty: Header.Get would miss it
+		{"X-Real-IP", "192.0.2.10"},
+		{"Forwarded", "for=192.0.2.10"},
+	} {
+		spoof := httptest.NewRequest(http.MethodPost, SSHOutcomePath, strings.NewReader(body))
+		spoof.Header.Set("Content-Type", "application/json")
+		spoof.RemoteAddr = "127.0.0.1:9"
+		spoof.Header.Set(h.k, h.v)
+		if rec := f.do(spoof); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %q: %d %s", h.k, h.v, rec.Code, rec.Body)
+		}
 	}
 
 	direct := httptest.NewRequest(http.MethodPost, SSHOutcomePath, strings.NewReader(body))

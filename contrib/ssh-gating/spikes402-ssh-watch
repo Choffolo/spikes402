@@ -4,7 +4,9 @@
 # gate does not require this process.
 #
 # Usage: spikes402-ssh-watch [--url http://127.0.0.1:8402] [--auth-log]
-# Default: journalctl -fu ssh
+# Default: journalctl -fu ssh (Debian's unit name). On distributions
+# where the unit is sshd, run journalctl -fu sshd -o cat into this
+# script, or use --auth-log.
 set -eu
 PYTHON=/usr/bin/python3
 URL=http://127.0.0.1:8402
@@ -17,6 +19,10 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+# The address is taken from the sshd log line (the trailing
+# "from <ip> port <n>" form), not from this process's connection.
+# A successful login uses that address to reset the account+network
+# pair; a failure only increments the site-wide surge count.
 # Strict username and address: a crafted syslog line cannot inject a
 # JSON string or an nft token. "invalid user" is matched before the
 # generic "for <user> from" form, so the username is not the word
@@ -29,10 +35,10 @@ url = sys.argv[1].rstrip("/") + "/.spikes402/ssh-outcome"
 user_re = r"(?P<user>[A-Za-z0-9._@-]{1,256})"
 ip_re = r"(?P<ip>[0-9a-fA-F:.]+)"
 pats = [
-    ("ok",   re.compile(r"Accepted \S+ for " + user_re + r" from " + ip_re + r"(?:\s|$)")),
-    ("fail", re.compile(r"Failed \S+ for invalid user " + user_re + r" from " + ip_re + r"(?:\s|$)")),
-    ("fail", re.compile(r"Failed \S+ for " + user_re + r" from " + ip_re + r"(?:\s|$)")),
-    ("fail", re.compile(r"Invalid user " + user_re + r" from " + ip_re + r"(?:\s|$)")),
+    ("ok",   re.compile(r"Accepted \S+ for " + user_re + r" from " + ip_re + r" port \d+")),
+    ("fail", re.compile(r"Failed \S+ for invalid user " + user_re + r" from " + ip_re + r" port \d+")),
+    ("fail", re.compile(r"Failed \S+ for " + user_re + r" from " + ip_re + r" port \d+")),
+    ("fail", re.compile(r"Invalid user " + user_re + r" from " + ip_re + r" port \d+")),
 ]
 
 def report(user, ip, ok):

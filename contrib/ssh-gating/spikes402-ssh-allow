@@ -24,7 +24,7 @@ except ValueError:
     sys.exit(1)
 if str(a) != s:
     sys.exit(1)
-if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local:
+if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local or getattr(a, "ipv4_mapped", None):
     sys.exit(1)
 ' "$1"
 }
@@ -39,12 +39,12 @@ case "$SEC" in
 	*) echo "spikes402-ssh-allow: timeout must be 1..120" >&2; exit 2 ;;
 esac
 
-# IPv4 and IPv6 live in separate sets (an IPv4-mapped string is rejected
-# above, because it is not canonical).
+# IPv4 and IPv6 live in separate sets (IPv4-mapped addresses are rejected
+# above).
 case "$IP" in
 	*:*) SET=ssh_allow6 ;;
 	*) SET=ssh_allow ;;
 esac
 
+"$NFT" add element inet spikes402 "$SET" "{ $IP timeout ${SEC}s }"
 logger -t spikes402-ssh-allow -- "allow $IP ${SEC}s" 2>/dev/null || true
-exec "$NFT" add element inet spikes402 "$SET" "{ $IP timeout ${SEC}s }"
