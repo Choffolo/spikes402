@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Spikes402: Pay or PoW</title>
-<meta name="description" content="Spikes402 is an open-source reverse proxy: AI bots and scrapers either pay a few sats over Lightning or do some proof-of-work.">
+<meta name="description" content="Spikes402 is an open-source reverse proxy: AI bots and scrapers either pay a few sats over Lightning or do some proof-of-work. The same idea can protect a login.">
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -29,6 +29,24 @@ Spikes402 itself: you will get an HTTP <code>402 Payment Required</code>, then y
 <pre>git clone https://github.com/Choffolo/spikes402
 cd spikes402 &amp;&amp; go build -o bin/ ./cmd/...
 bin/spikes-bot -mode pow https://spikes402.dev/premium/</pre>
+
+<h2>Protect a login</h2>
+<p>The same idea can sit in front of a sign-in form. On the login paths you choose,
+every attempt must either <strong>do a short puzzle</strong> or
+<strong>pay a few sats</strong> over Lightning. That buys the right to try the
+username and password once, never access. A wrong password makes the next
+attempt cost more; accounts are never locked out.</p>
+<p>In the browser, a small script solves the puzzle while the password is typed,
+so a person signing in barely notices. Paying is the same bargain: one invoice,
+one try. If too many invoices are requested, only the puzzle remains, so the
+Lightning node is not flooded.</p>
+<p class="note">This public demo does not include a login form. The feature is in
+the software; see
+<a href="https://github.com/Choffolo/spikes402#login-protection">Login protection</a>
+in the README.</p>
+<p class="note">Host names in the config must be written as a browser sends them
+(ASCII, or punycode for internationalized names). A look-alike Unicode name is
+refused when the proxy starts.</p>
 
 <h2>Status</h2>
 <p>Experimental prototype (AGPLv3). Not independently reviewed yet, so do not use it
