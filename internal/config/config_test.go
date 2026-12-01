@@ -493,9 +493,12 @@ func TestSSHGateConfig(t *testing.T) {
 		t.Fatalf("off by default: %+v %v", c.SSHGate, err)
 	}
 	c, err = load(t, base+`,"ssh_gate":{"helper":"/usr/local/sbin/spikes402-ssh-allow","price":{"base_sats":10}}}`)
-	if err != nil || c.SSHGate == nil || c.SSHGate.Port != 22 || c.SSHGate.AllowSeconds != 120 ||
-		c.SSHGate.Price.BaseSats != 10 || !*c.SSHGate.RequireWatcher {
-		t.Fatalf("valid: %+v %v", c.SSHGate, err)
+	if err != nil {
+		t.Fatalf("valid: %v", err)
+	}
+	if c.SSHGate == nil || c.SSHGate.Port != 22 || c.SSHGate.AllowSeconds != 120 ||
+		c.SSHGate.Price.BaseSats != 10 || c.SSHGate.RequireWatcher == nil || !*c.SSHGate.RequireWatcher {
+		t.Fatalf("valid: %+v", c.SSHGate)
 	}
 	for _, bad := range []string{
 		`,"ssh_gate":{}}`,

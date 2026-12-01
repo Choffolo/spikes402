@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -82,13 +83,25 @@ type SSHGate struct {
 	WatcherGrace int `json:"watcher_grace_seconds,omitempty"`
 }
 
+func sshHelperPathOK(p string) bool {
+	if p == "" {
+		return false
+	}
+	// POSIX paths must be valid on every OS: config is written for a
+	// Linux host, but `go test` also runs on Windows CI.
+	if strings.HasPrefix(p, "/") {
+		return path.Clean(p) == p
+	}
+	return filepath.IsAbs(p) && filepath.Clean(p) == p
+}
+
 // CheckSSHGate validates ssh_gate and fills in defaults. A nil gate is
 // off and is valid.
 func CheckSSHGate(g *SSHGate) error {
 	if g == nil {
 		return nil
 	}
-	if g.Helper == "" || !filepath.IsAbs(g.Helper) || filepath.Clean(g.Helper) != g.Helper {
+	if !sshHelperPathOK(g.Helper) {
 		return errors.New(`"ssh_gate.helper" must be an absolute, clean path to spikes402-ssh-allow`)
 	}
 	if g.Port == 0 {

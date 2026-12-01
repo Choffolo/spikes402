@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -291,6 +292,9 @@ func TestSSHCallHelperRejectsLoopback(t *testing.T) {
 }
 
 func TestSSHHelperScriptValidates(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("helper is a POSIX shell script")
+	}
 	script, err := filepath.Abs(filepath.Join("..", "..", "contrib", "ssh-gating", "spikes402-ssh-allow"))
 	if err != nil {
 		t.Fatal(err)
