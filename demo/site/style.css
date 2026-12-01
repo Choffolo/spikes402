@@ -2,6 +2,7 @@ body{font:17px/1.6 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding
 h1{display:flex;align-items:center;gap:.5rem;margin-bottom:.2rem}h1 img{width:2rem;height:2rem;flex:none}h1 a.logo-link{color:inherit;text-decoration:none;display:flex;flex:none}a{color:#c2570a}code,pre{background:#f4f1ec;padding:.1rem .3rem;border-radius:3px}
 pre{padding:.8rem;overflow:auto}.note{color:#555;font-size:.9rem}footer{margin-top:3rem;color:#555;font-size:.85rem}
 .wall-demo{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin:1rem 0;padding:.8rem;background:#f4f1ec;border-radius:3px}
+.wall-demo>div{flex:1;min-width:11rem}
 .wall-demo svg{width:4.5rem;height:4.5rem;flex:none;overflow:visible}
 .wall-demo .track{fill:none;stroke-linecap:round}
 .wall-demo .r1{stroke:#f7931a;stroke-width:2.6;stroke-dasharray:58 188}
