@@ -1,0 +1,54 @@
+#!/bin/sh
+# Console-only escape hatch. Do not run this over SSH as a way around
+# the gate. Usage:
+#   spikes402-ssh-breakglass allow <ip>     # 15 minutes for one address
+#   spikes402-ssh-breakglass open           # 15 minutes, port 22 from anywhere
+#   spikes402-ssh-breakglass status
+set -eu
+WINDOW=900
+cmd=${1:-}
+ip=${2:-}
+log() { logger -t spikes402-ssh-breakglass -- "$*"; echo "$*"; }
+
+set_for() {
+	python3 -c 'import ipaddress,sys; a=ipaddress.ip_address(sys.argv[1]);
+print("ssh_allow6" if a.version==6 else "ssh_allow")' "$1"
+}
+
+case "$cmd" in
+	allow)
+		SET=$(set_for "$ip")
+		# The helper caps timeouts at 120s; break-glass needs 15 minutes,
+		# so write the set directly after the same unicast check.
+		python3 -c '
+import ipaddress, sys
+a = ipaddress.ip_address(sys.argv[1])
+if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local:
+    sys.exit(1)
+' "$ip"
+		nft delete element inet spikes402 "$SET" "{ $ip }" 2>/dev/null || true
+		nft add element inet spikes402 "$SET" "{ $ip timeout ${WINDOW}s }"
+		log "break-glass allow $ip for ${WINDOW}s"
+		;;
+	open)
+		# Temporary world-open of port 22 only (priority before the gate).
+		nft -f - <<RULES
+table inet spikes402 {
+	chain breakglass {
+		type filter hook input priority -11; policy accept;
+		tcp dport 22 accept
+	}
+}
+RULES
+		log "break-glass OPEN port 22 to the world for ${WINDOW}s"
+		# Close even if this console session ends.
+		nohup sh -c "sleep $WINDOW && nft delete chain inet spikes402 breakglass && logger -t spikes402-ssh-breakglass -- 'break-glass closed after ${WINDOW}s'" >/dev/null 2>&1 &
+		;;
+	status)
+		nft list table inet spikes402
+		;;
+	*)
+		echo "usage: spikes402-ssh-breakglass allow <ip> | open | status" >&2
+		exit 2
+		;;
+esac

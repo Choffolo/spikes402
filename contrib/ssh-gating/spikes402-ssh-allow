@@ -1,0 +1,42 @@
+#!/bin/sh
+# Privileged helper for Spikes402 SSH gating: add one address to the
+# ssh_allow set. Usage: spikes402-ssh-allow <ip> <seconds>
+# Refuses anything that is not a unicast IP and a timeout of 1..120s.
+# It never talks to Lightning and never sees SSH keys.
+set -eu
+
+IP=${1:-}
+SEC=${2:-}
+
+ok_ip() {
+	# unicast IPv4 or IPv6, not loopback, not unspecified, not multicast
+	python3 -c '
+import ipaddress, sys
+try:
+    a = ipaddress.ip_address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+if a.is_unspecified or a.is_loopback or a.is_multicast or a.is_link_local:
+    sys.exit(1)
+' "$1" 2>/dev/null
+}
+
+if ! ok_ip "$IP"; then
+	echo "spikes402-ssh-allow: need a unicast IP" >&2
+	exit 2
+fi
+case "$SEC" in
+	""|*[!0-9]*) echo "spikes402-ssh-allow: timeout must be 1..120" >&2; exit 2 ;;
+esac
+if [ "$SEC" -lt 1 ] || [ "$SEC" -gt 120 ]; then
+	echo "spikes402-ssh-allow: timeout must be 1..120" >&2
+	exit 2
+fi
+
+# IPv4 and IPv6 live in separate sets (an IPv4-mapped string is IPv4).
+case "$IP" in
+	*:*) SET=ssh_allow6 ;;
+	*) SET=ssh_allow ;;
+esac
+
+exec nft add element inet spikes402 "$SET" "{ $IP timeout ${SEC}s }"

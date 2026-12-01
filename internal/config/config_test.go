@@ -485,3 +485,33 @@ func TestPublicHostNames(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHGateConfig(t *testing.T) {
+	base := `{"origin":"http://o","price_sats":2,"protect":["/x"],"lightning":{"backend":"fake"}`
+	c, err := load(t, base+`}`)
+	if err != nil || c.SSHGate != nil {
+		t.Fatalf("off by default: %+v %v", c.SSHGate, err)
+	}
+	c, err = load(t, base+`,"ssh_gate":{"helper":"/usr/local/sbin/spikes402-ssh-allow","price":{"base_sats":10}}}`)
+	if err != nil || c.SSHGate == nil || c.SSHGate.Port != 22 || c.SSHGate.AllowSeconds != 120 ||
+		c.SSHGate.Price.BaseSats != 10 || !*c.SSHGate.RequireWatcher {
+		t.Fatalf("valid: %+v %v", c.SSHGate, err)
+	}
+	for _, bad := range []string{
+		`,"ssh_gate":{}}`,
+		`,"ssh_gate":{"helper":"relative"}}`,
+		`,"ssh_gate":{"helper":"/usr/bin/true","allow_seconds":121}}`,
+		`,"ssh_gate":{"helper":"/usr/bin/true","port":0}}`,
+	} {
+		// port 0 is filled to 22, so the last one should actually be accepted.
+		if strings.Contains(bad, `"port":0`) {
+			if _, err := load(t, base+bad); err != nil {
+				t.Errorf("port 0 should default: %v", err)
+			}
+			continue
+		}
+		if _, err := load(t, base+bad); err == nil {
+			t.Errorf("accepted: %s", bad)
+		}
+	}
+}

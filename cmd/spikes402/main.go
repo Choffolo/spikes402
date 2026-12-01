@@ -102,6 +102,20 @@ func main() {
 		log.Printf("login proof-of-work on %d route(s), base level %d", len(cfg.LoginRoutes), gate.LoginBaseLevel)
 	}
 
+	var sshState *gate.LoginState
+	if cfg.SSHGate != nil {
+		sshState = gate.NewSSHState()
+		if secretConfigured {
+			s, err := gate.LoadSSHState(cfg.StateDir, secret)
+			if err != nil {
+				log.Fatalf("SSH counters: %v (delete %s to start over)", err, filepath.Join(cfg.StateDir, "ssh-counters"))
+			}
+			sshState = s
+			sshState.StartPersisting(context.Background(), cfg.StateDir, secret)
+		}
+		log.Printf("SSH gating on port %d, allow %ds, fail closed", cfg.SSHGate.Port, cfg.SSHGate.AllowSeconds)
+	}
+
 	mux := http.NewServeMux()
 	var backend lightning.Backend
 	switch cfg.Lightning.Backend {
@@ -194,6 +208,9 @@ func main() {
 
 		LoginPrice:         cfg.LoginPrice,
 		LoginInvoiceLimits: cfg.LoginInvoiceLimits,
+
+		SSHGate:  cfg.SSHGate,
+		SSHState: sshState,
 	})
 	mux.Handle("/", g)
 

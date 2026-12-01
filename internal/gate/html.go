@@ -220,8 +220,16 @@ func (g *Gate) serveReserved(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case WorkerPath:
 		serveScript(w, r, powWorkerJS)
-	case LoginScriptPath, Argon2idWorkerPath, LoginChallengePath, LoginRedeemPath, LoginInvoicePath:
+	case Argon2idWorkerPath:
+		if g.login != nil || g.sshEnabled() {
+			serveScript(w, r, argon2idWorkerJS)
+			return
+		}
+		http.NotFound(w, r)
+	case LoginScriptPath, LoginChallengePath, LoginRedeemPath, LoginInvoicePath:
 		g.serveLoginReserved(w, r)
+	case SSHPagePath, SSHScriptPath, SSHChallengePath, SSHRedeemPath, SSHInvoicePath, SSHOutcomePath, SSHHeartbeatPath:
+		g.serveSSHReserved(w, r)
 	case ClaimPath:
 		g.serveClaim(w, r)
 	case StatsPath:

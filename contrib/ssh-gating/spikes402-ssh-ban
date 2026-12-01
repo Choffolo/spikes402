@@ -1,0 +1,37 @@
+#!/bin/sh
+# fail2ban helper: add or remove an address in ssh_ban / ssh_ban6.
+# Usage: spikes402-ssh-ban add <ip> <seconds> | spikes402-ssh-ban del <ip>
+set -eu
+CMD=${1:-}
+IP=${2:-}
+SEC=${3:-0}
+
+python3 -c '
+import ipaddress, sys
+try:
+    a = ipaddress.ip_address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+if a.is_unspecified or a.is_multicast:
+    sys.exit(1)
+' "$IP" 2>/dev/null || { echo "spikes402-ssh-ban: need a unicast IP" >&2; exit 2; }
+
+case "$IP" in
+	*:*) SET=ssh_ban6 ;;
+	*) SET=ssh_ban ;;
+esac
+case "$CMD" in
+	add)
+		case "$SEC" in
+			""|*[!0-9]*) echo "spikes402-ssh-ban: timeout must be a number of seconds" >&2; exit 2 ;;
+		esac
+		exec nft add element inet spikes402 "$SET" "{ $IP timeout ${SEC}s }"
+		;;
+	del)
+		exec nft delete element inet spikes402 "$SET" "{ $IP }"
+		;;
+	*)
+		echo "usage: spikes402-ssh-ban add <ip> <seconds> | del <ip>" >&2
+		exit 2
+		;;
+esac

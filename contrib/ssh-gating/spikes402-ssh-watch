@@ -1,0 +1,51 @@
+#!/bin/sh
+# Report sshd successes and failures to the local Spikes402 proxy, and
+# send a heartbeat so the gate can fail closed if this process dies.
+# Reads /var/log/auth.log (or journalctl -u ssh if --journal).
+#
+# Usage: spikes402-ssh-watch [--url http://127.0.0.1:8402] [--journal]
+set -eu
+URL=http://127.0.0.1:8402
+JOURNAL=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--url) URL=$2; shift 2 ;;
+		--journal) JOURNAL=1; shift ;;
+		*) echo "usage: spikes402-ssh-watch [--url http://127.0.0.1:8402] [--journal]" >&2; exit 2 ;;
+	esac
+done
+
+beat() { curl -sS -o /dev/null -X POST "$URL/.spikes402/ssh-heartbeat" || true; }
+report() {
+	# $1 user $2 ip $3 success (true/false)
+	payload=$(python3 -c 'import json,sys; print(json.dumps({"username":sys.argv[1],"ip":sys.argv[2],"success":sys.argv[3]=="true"}))' "$1" "$2" "$3")
+	curl -sS -o /dev/null -H "Content-Type: application/json" -X POST "$URL/.spikes402/ssh-outcome" \
+		-d "$payload" || true
+}
+
+beat
+# heartbeat every minute
+( while :; do sleep 60; beat; done ) &
+
+# Patterns are the usual OpenSSH syslog lines.
+# Accepted publickey for debian from 192.0.2.1
+# Failed publickey for debian from 192.0.2.1
+filter() {
+	grep --line-buffered -E "sshd\\[.*\\]: (Accepted|Failed) " | while IFS= read -r line; do
+		user=$(printf "%s\n" "$line" | sed -n "s/.* for \\([^ ]*\\) from .*/\\1/p")
+		ip=$(printf "%s\n" "$line" | sed -n "s/.* from \\([^ ]*\\) .*/\\1/p")
+		# drop port if present ("from 1.2.3.4 port 1234")
+		ip=${ip%% *}
+		[ -n "$user" ] && [ -n "$ip" ] || continue
+		case "$line" in
+			*Accepted*) report "$user" "$ip" true ;;
+			*Failed*) report "$user" "$ip" false ;;
+		esac
+	done
+}
+
+if [ "$JOURNAL" = 1 ]; then
+	journalctl -u ssh -u sshd -f -o cat | filter
+else
+	tail -n0 -F /var/log/auth.log | filter
+fi
