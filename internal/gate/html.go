@@ -279,7 +279,7 @@ func (g *Gate) serveReserved(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	case LoginScriptPath, LoginChallengePath, LoginRedeemPath, LoginInvoicePath:
 		g.serveLoginReserved(w, r)
-	case SSHPagePath, SSHScriptPath, SSHChallengePath, SSHRedeemPath, SSHInvoicePath, SSHOutcomePath:
+	case SSHPagePath, SSHScriptPath, SSHChallengePath, SSHRedeemPath, SSHInvoicePath:
 		g.serveSSHReserved(w, r)
 	case ClaimPath:
 		g.serveClaim(w, r)

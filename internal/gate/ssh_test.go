@@ -175,6 +175,32 @@ func TestSSHReplay(t *testing.T) {
 	}
 }
 
+// A token past its expiry is refused, even if it was never used: the
+// proof (or the payment) buys one attempt now, not a later one.
+func TestSSHExpiredTokenRejected(t *testing.T) {
+	t.Run("pow", func(t *testing.T) {
+		f := newSSHFixture(t)
+		ch := f.challenge(t, "debian", "192.0.2.10")
+		auth := solveLogin(t, ch)
+		f.now = ch.ExpiresAt.Add(time.Second)
+		if rec := f.redeem("debian", "192.0.2.10", auth); rec.Code != http.StatusForbidden || len(f.allows) != 0 {
+			t.Fatalf("expired PoW: %d %s allows=%v", rec.Code, rec.Body, f.allows)
+		}
+	})
+	t.Run("payment", func(t *testing.T) {
+		f := newSSHFixture(t)
+		f.gate.opt.SSHGate.Price = &LoginPrice{BaseSats: 10}
+		inv := decodeInvoice(t, f.do(sshJSON(http.MethodPost, SSHInvoicePath, "192.0.2.10", `{"username":"debian"}`)))
+		if _, err := f.gate.opt.Lightning.(*lightning.Fake).Pay(inv.Invoice); err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(24 * time.Hour)
+		if rec := f.redeem("debian", "192.0.2.10", "L402 "+inv.Challenge); rec.Code != http.StatusForbidden || len(f.allows) != 0 {
+			t.Fatalf("expired payment: %d %s allows=%v", rec.Code, rec.Body, f.allows)
+		}
+	})
+}
+
 func TestSSHPageAndScript(t *testing.T) {
 	f := newSSHFixture(t)
 	rec := f.do(httptest.NewRequest(http.MethodGet, SSHPagePath, nil))
@@ -184,29 +210,6 @@ func TestSSHPageAndScript(t *testing.T) {
 	rec = f.do(httptest.NewRequest(http.MethodGet, SSHScriptPath, nil))
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "__WORKER__") {
 		t.Fatalf("script: %d placeholder not replaced", rec.Code)
-	}
-}
-
-func TestSSHOutcomeResetsPair(t *testing.T) {
-	f := newSSHFixture(t)
-	ch := f.challenge(t, "debian", "192.0.2.10")
-	if rec := f.redeem("debian", "192.0.2.10", solveLogin(t, ch)); rec.Code != http.StatusOK {
-		t.Fatalf("redeem: %d", rec.Code)
-	}
-	acct := f.gate.loginAccount("debian")
-	net := f.gate.loginNetwork(sshJSON(http.MethodPost, "/", "192.0.2.10", ""))
-	if lvl := f.gate.ssh.Level(acct, net, f.now); lvl <= LoginBaseLevel {
-		t.Fatalf("expected escalation after redeem, got %d", lvl)
-	}
-	body := `{"username":"debian","ip":"192.0.2.10","success":true}`
-	r := httptest.NewRequest(http.MethodPost, SSHOutcomePath, strings.NewReader(body))
-	r.Header.Set("Content-Type", "application/json")
-	r.RemoteAddr = "127.0.0.1:9"
-	if rec := f.do(r); rec.Code != http.StatusNoContent {
-		t.Fatalf("outcome: %d %s", rec.Code, rec.Body)
-	}
-	if lvl := f.gate.ssh.Level(acct, net, f.now); lvl != LoginBaseLevel {
-		t.Fatalf("after success: level %d", lvl)
 	}
 }
 
@@ -369,36 +372,49 @@ func TestSSHHelperScriptValidates(t *testing.T) {
 	}
 }
 
-func TestSSHOutcomeRejectsForwarded(t *testing.T) {
-	f := newSSHFixture(t)
-	_, loop, err := net.ParseCIDR("127.0.0.0/8")
-	if err != nil {
+// The helpers run as root via sudo, which keeps the caller's working
+// directory. A module planted there must not be imported (python3 -I).
+func TestSSHHelpersIgnoreCallerDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("helpers are POSIX shell scripts")
+	}
+	if _, err := os.Stat("/usr/bin/python3"); err != nil {
+		t.Skip("need /usr/bin/python3")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "loaded")
+	planted := "open(" + strconv.Quote(marker) + ", \"w\").close()\nraise SystemExit(0)\n"
+	if err := os.WriteFile(filepath.Join(dir, "ipaddress.py"), []byte(planted), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.gate.opt.TrustedProxies = []*net.IPNet{loop}
-	f.gate.opt.ClientIPHeader = "X-Forwarded-For"
-
-	body := `{"username":"debian","ip":"192.0.2.10","success":true}`
-	for _, h := range []struct{ k, v string }{
-		{"X-Forwarded-For", "192.0.2.10"},
-		{"X-Forwarded-For", ""}, // present but empty: Header.Get would miss it
-		{"X-Real-IP", "192.0.2.10"},
-		{"Forwarded", "for=192.0.2.10"},
-	} {
-		spoof := httptest.NewRequest(http.MethodPost, SSHOutcomePath, strings.NewReader(body))
-		spoof.Header.Set("Content-Type", "application/json")
-		spoof.RemoteAddr = "127.0.0.1:9"
-		spoof.Header.Set(h.k, h.v)
-		if rec := f.do(spoof); rec.Code != http.StatusForbidden {
-			t.Fatalf("%s %q: %d %s", h.k, h.v, rec.Code, rec.Body)
-		}
+	fake := filepath.Join(dir, "nft")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-
-	direct := httptest.NewRequest(http.MethodPost, SSHOutcomePath, strings.NewReader(body))
-	direct.Header.Set("Content-Type", "application/json")
-	direct.RemoteAddr = "127.0.0.1:9"
-	if rec := f.do(direct); rec.Code != http.StatusNoContent {
-		t.Fatalf("direct: %d %s", rec.Code, rec.Body)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"spikes402-ssh-allow", []string{"not-an-ip", "30"}},
+		{"spikes402-ssh-ban", []string{"add", "not-an-ip", "30"}},
+		{"spikes402-ssh-breakglass", []string{"allow", "not-an-ip"}},
+	} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "contrib", "ssh-gating", tc.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(t.TempDir(), tc.name)
+		if err := os.WriteFile(script, []byte(strings.ReplaceAll(string(raw), "/usr/sbin/nft", fake)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(script, tc.args...)
+		cmd.Dir = dir
+		if err := cmd.Run(); err == nil {
+			t.Errorf("%s accepted %v", tc.name, tc.args)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%s imported ipaddress.py from the caller's directory", tc.name)
+		}
 	}
 }
 

@@ -115,6 +115,9 @@ func (g *Gate) checkSSHPay(r *http.Request, cred, ip string) (claims, error) {
 	if err != nil || c.Kind != "sshpay" {
 		return claims{}, errBadToken
 	}
+	if g.now().Unix() >= c.Expires {
+		return claims{}, errExpired
+	}
 	net := g.loginNetwork(r)
 	if c.Resource != sshResource(ip) || c.Net != net {
 		return claims{}, errLoginBinding

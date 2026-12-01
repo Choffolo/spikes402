@@ -848,9 +848,7 @@ The next new connection pays the toll again. A fail2ban ban is stored in
 a second set and always wins over an allow.
 
 If the proxy or the helper cannot do its job, the redeem gets `503` and
-no IP is added: SSH stays closed. The optional sshd log watcher only
-reports successes and failures so a real login can reset that
-account's counter; the gate does not depend on it.
+no IP is added: SSH stays closed.
 
 The install order is mandatory, because a closed door with no other way
 in is a lock-out. Follow [contrib/ssh-gating/README.md](contrib/ssh-gating/README.md)
