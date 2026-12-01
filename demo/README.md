@@ -5,5 +5,13 @@ The home page is free; `/extension/` explains how to install the wallet;
 `/privacy/` is the wallet privacy policy (also free);
 `/premium/` is the path protected by Spikes402.
 
-Copy `site/` to the demo origin (on the current VPS, `/opt/spikes402/site`).
-This folder is the source of truth in git; it is not deployed automatically.
+Publish by copying the files into the existing `/opt/spikes402/site` directory
+on the current VPS, after a backup:
+
+```sh
+rsync -a --delete site/ /opt/spikes402/site/
+```
+
+Never replace the directory itself: it is a Docker bind mount, and moving or
+renaming it breaks the origin. This folder is the source of truth in git;
+it is not deployed automatically.

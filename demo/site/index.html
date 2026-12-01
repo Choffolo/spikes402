@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Spikes402: Pay or PoW</title>
-<meta name="description" content="Spikes402 is an open-source reverse proxy: AI bots and scrapers either pay a few sats over Lightning or do some proof-of-work. The same idea can protect a login.">
+<meta name="description" content="Spikes402 is an open-source reverse proxy: AI bots and scrapers either pay a few sats over Lightning or do some proof-of-work. The same idea can protect a login, or SSH.">
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -47,6 +47,14 @@ in the README.</p>
 <p class="note">Host names in the config must be written as a browser sends them
 (ASCII, or punycode for internationalized names). A look-alike Unicode name is
 refused when the proxy starts.</p>
+
+<h2>Protect SSH</h2>
+<p>The same idea can sit in front of port 22, if you turn it on. A short puzzle
+or a few sats opens SSH for your IP for up to two minutes. That buys the right
+to try, never access: your SSH key is still required. A ban wins over a knock.
+If the service that opens the port cannot do its job, SSH stays closed.</p>
+<p class="note">Off by default. How to install it is in
+<a href="https://github.com/Choffolo/spikes402/blob/main/contrib/ssh-gating/README.md">contrib/ssh-gating/README.md</a>.</p>
 
 <h2>Status</h2>
 <p>Experimental prototype (AGPLv3). Not independently reviewed yet, so do not use it
