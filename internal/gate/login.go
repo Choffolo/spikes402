@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Choffolo/spikes402/internal/persist"
 	"github.com/Choffolo/spikes402/pow"
 	"golang.org/x/text/unicode/norm"
 )
@@ -668,7 +669,7 @@ func writeLoginError(w http.ResponseWriter, err error, status int) {
 		http.Error(w, busy.msg, busy.status)
 		return
 	}
-	if errors.Is(err, errBusy) {
+	if errors.Is(err, errBusy) || errors.Is(err, persist.ErrSharedUnreachable) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
@@ -721,7 +722,7 @@ func (g *Gate) serveLogin(w http.ResponseWriter, r *http.Request, route *LoginRo
 	}
 	if err != nil {
 		var busy *busyError
-		if errors.As(err, &busy) || errors.Is(err, errBusy) {
+		if errors.As(err, &busy) || errors.Is(err, errBusy) || errors.Is(err, persist.ErrSharedUnreachable) {
 			writeLoginError(w, err, 0)
 			return
 		}

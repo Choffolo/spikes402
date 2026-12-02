@@ -1,15 +1,16 @@
 package drover
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
+	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"time"
 )
 
 // Wire types match Drover's signed-config JSON (internal/rollout).
-// Field names, tags and types must stay in sync so HMAC verification works.
+// Field names, tags and types must stay in sync so Ed25519 verification works.
+
+const sigAlg = "ed25519"
 
 // Settings is the live-editable, non-secret subset of a wall config.
 type Settings struct {
@@ -41,7 +42,7 @@ type SSHGate struct {
 	Price        *int   `json:"price,omitempty"`
 }
 
-// Config is a signed, versioned group config (image + settings).
+// GroupConfig is a signed, versioned group config (image + settings).
 type GroupConfig struct {
 	Version            int       `json:"version"`
 	Image              string    `json:"image,omitempty"`
@@ -50,47 +51,45 @@ type GroupConfig struct {
 	ExpiresAt          time.Time `json:"expires_at,omitempty"`
 }
 
-// SignedConfig is a config plus a hex HMAC-SHA256 signature.
+// SignedConfig is a config plus an Ed25519 signature. The brick can
+// verify with one or more public keys; it never holds a private key.
 type SignedConfig struct {
 	GroupConfig
 	GroupID    string `json:"group_id"`
 	InstanceID string `json:"instance_id"`
+	Alg        string `json:"alg"`
 	Sig        string `json:"sig"`
 }
 
-// VerifyHMAC checks a Drover HMAC-SHA256 signature with a 32-byte key.
-func VerifyHMAC(key []byte, sc SignedConfig) bool {
-	if len(key) != 32 || sc.Sig == "" {
+// Verify checks an Ed25519 signature against any of the public keys
+// (a short list, so a key rotation can overlap). A signature from any
+// other key is rejected.
+func Verify(sc SignedConfig, pubs []ed25519.PublicKey) bool {
+	if sc.Alg != sigAlg || sc.Sig == "" || len(pubs) == 0 {
 		return false
 	}
-	want, err := mac(key, sc)
+	sig, err := hex.DecodeString(sc.Sig)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	msg, err := payload(sc)
 	if err != nil {
 		return false
 	}
-	return hmac.Equal([]byte(sc.Sig), []byte(want))
-}
-
-// SignHMAC is used in tests (and the lab mock) to mint a Drover-compatible signature.
-func SignHMAC(key []byte, sc SignedConfig) (SignedConfig, error) {
-	sum, err := mac(key, sc)
-	if err != nil {
-		return SignedConfig{}, err
+	for _, p := range pubs {
+		if len(p) == ed25519.PublicKeySize && ed25519.Verify(p, msg, sig) {
+			return true
+		}
 	}
-	sc.Sig = sum
-	return sc, nil
+	return false
 }
 
-func mac(key []byte, sc SignedConfig) (string, error) {
-	payload := struct {
+func payload(sc SignedConfig) ([]byte, error) {
+	body := struct {
 		GroupConfig
 		GroupID    string `json:"group_id"`
 		InstanceID string `json:"instance_id"`
-	}{GroupConfig: sc.GroupConfig, GroupID: sc.GroupID, InstanceID: sc.InstanceID}
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	m := hmac.New(sha256.New, key)
-	_, _ = m.Write(b)
-	return hex.EncodeToString(m.Sum(nil)), nil
+		Alg        string `json:"alg"`
+	}{GroupConfig: sc.GroupConfig, GroupID: sc.GroupID, InstanceID: sc.InstanceID, Alg: sigAlg}
+	return json.Marshal(body)
 }

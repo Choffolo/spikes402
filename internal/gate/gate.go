@@ -366,6 +366,13 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, busy.msg, busy.status)
 			return
 		}
+		if errors.Is(err, persist.ErrSharedUnreachable) {
+			// Fail closed. Do not issue a new invoice (no request loop).
+			g.observe(r, class, OutcomeBusy, 0)
+			w.Header().Set("Retry-After", "15")
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		problem = err.Error()
 	}
 	g.challenge(w, r, set, class, problem, key, price, pol.Action == ActionPoWOnly)

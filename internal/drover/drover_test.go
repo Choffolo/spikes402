@@ -2,6 +2,7 @@ package drover
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,28 +12,31 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Choffolo/spikes402/internal/persist"
 )
 
-func testKey(t *testing.T) []byte {
+func testSigner(t *testing.T) (ed25519.PrivateKey, ed25519.PublicKey) {
 	t.Helper()
-	k := make([]byte, 32)
-	if _, err := rand.Read(k); err != nil {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return k
+	return priv, pub
 }
 
-func signed(t *testing.T, key []byte, ver int, exp time.Time, gate *SSHGate) SignedConfig {
+func signed(t *testing.T, priv ed25519.PrivateKey, ver int, exp time.Time, gate *SSHGate) SignedConfig {
 	t.Helper()
 	price := 2
 	sc := SignedConfig{
@@ -43,13 +47,23 @@ func signed(t *testing.T, key []byte, ver int, exp time.Time, gate *SSHGate) Sig
 		},
 		GroupID:    "shop-a",
 		InstanceID: "web-1",
+		Alg:        sigAlg,
 	}
-	out, err := SignHMAC(key, sc)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-	return out
+	return resign(t, priv, sc)
 }
+
+func resign(t *testing.T, priv ed25519.PrivateKey, sc SignedConfig) SignedConfig {
+	t.Helper()
+	sc.Alg = sigAlg
+	msg, err := payload(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.Sig = hex.EncodeToString(ed25519.Sign(priv, msg))
+	return sc
+}
+
+func pubs(pub ed25519.PublicKey) []ed25519.PublicKey { return []ed25519.PublicKey{pub} }
 
 func TestAcceptMonotonicExpiryAndPrudent(t *testing.T) {
 	dir := t.TempDir()
@@ -59,23 +73,23 @@ func TestAcceptMonotonicExpiryAndPrudent(t *testing.T) {
 	}
 	start := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	st.now = func() time.Time { return start }
-	key := testKey(t)
+	priv, pub := testSigner(t)
 
-	d, err := st.Accept(signed(t, key, 1, start.Add(time.Hour), nil), key)
+	d, err := st.Accept(signed(t, priv, 1, start.Add(time.Hour), nil), pubs(pub))
 	if err != nil || d.Prudent || d.Config.Version != 1 {
 		t.Fatalf("v1: %+v %v", d, err)
 	}
-	if _, err := st.Accept(signed(t, key, 0, start.Add(time.Hour), nil), key); err != ErrStaleVersion {
+	if _, err := st.Accept(signed(t, priv, 0, start.Add(time.Hour), nil), pubs(pub)); err != ErrStaleVersion {
 		t.Fatalf("older: %v", err)
 	}
-	bad := signed(t, key, 2, start.Add(time.Hour), nil)
+	bad := signed(t, priv, 2, start.Add(time.Hour), nil)
 	bad.Sig = "00"
-	if _, err := st.Accept(bad, key); err != ErrBadSignature {
+	if _, err := st.Accept(bad, pubs(pub)); err != ErrBadSignature {
 		t.Fatalf("sig: %v", err)
 	}
 
 	st.now = func() time.Time { return start.Add(2 * time.Hour) }
-	_, err = st.Accept(signed(t, key, 2, start.Add(time.Hour), nil), key)
+	_, err = st.Accept(signed(t, priv, 2, start.Add(time.Hour), nil), pubs(pub))
 	if err != ErrExpired {
 		t.Fatalf("expired pull: %v", err)
 	}
@@ -96,19 +110,16 @@ func TestSSHRevertUnconfirmed(t *testing.T) {
 	}
 	start := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	st.now = func() time.Time { return start }
-	key := testKey(t)
+	priv, pub := testSigner(t)
 	old := &SSHGate{Helper: "/usr/local/bin/spikes402-ssh-allow", AllowSeconds: 60}
-	if _, err := st.Accept(signed(t, key, 1, start.Add(time.Hour), old), key); err != nil {
+	if _, err := st.Accept(signed(t, priv, 1, start.Add(time.Hour), old), pubs(pub)); err != nil {
 		t.Fatalf("v1: %v", err)
 	}
 	neu := &SSHGate{Helper: "/usr/local/bin/spikes402-ssh-allow", AllowSeconds: 30}
-	sc := signed(t, key, 2, start.Add(time.Hour), neu)
+	sc := signed(t, priv, 2, start.Add(time.Hour), neu)
 	sc.SSHGateRevertAfter = "1s"
-	sc, err = SignHMAC(key, sc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, err := st.Accept(sc, key)
+	sc = resign(t, priv, sc)
+	d, err := st.Accept(sc, pubs(pub))
 	if err != nil || !d.SSHChanged {
 		t.Fatalf("v2: %+v %v", d, err)
 	}
@@ -133,19 +144,16 @@ func TestSSHConfirmStopsRevert(t *testing.T) {
 	}
 	start := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	st.now = func() time.Time { return start }
-	key := testKey(t)
+	priv, pub := testSigner(t)
 	old := &SSHGate{Helper: "/usr/local/bin/spikes402-ssh-allow", AllowSeconds: 60}
-	if _, err := st.Accept(signed(t, key, 1, start.Add(time.Hour), old), key); err != nil {
+	if _, err := st.Accept(signed(t, priv, 1, start.Add(time.Hour), old), pubs(pub)); err != nil {
 		t.Fatalf("v1: %v", err)
 	}
 	neu := &SSHGate{Helper: "/usr/local/bin/spikes402-ssh-allow", AllowSeconds: 30}
-	sc := signed(t, key, 2, start.Add(time.Hour), neu)
+	sc := signed(t, priv, 2, start.Add(time.Hour), neu)
 	sc.SSHGateRevertAfter = "1s"
-	sc, err = SignHMAC(key, sc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Accept(sc, key); err != nil {
+	sc = resign(t, priv, sc)
+	if _, err := st.Accept(sc, pubs(pub)); err != nil {
 		t.Fatalf("v2: %v", err)
 	}
 	st.ConfirmSSH()
@@ -155,7 +163,7 @@ func TestSSHConfirmStopsRevert(t *testing.T) {
 }
 
 func TestPullTLSPinAndWrongCert(t *testing.T) {
-	key := testKey(t)
+	priv, pub := testSigner(t)
 	dir := t.TempDir()
 	goodCert, goodTLS := mustCert(t, "good")
 	badCert, badTLS := mustCert(t, "bad")
@@ -165,7 +173,7 @@ func TestPullTLSPinAndWrongCert(t *testing.T) {
 		_, _ = w.Write([]byte(`{"group_id":"shop-a","instance_id":"web-1"}`))
 	})
 	mux.HandleFunc("POST /v1/config", func(w http.ResponseWriter, r *http.Request) {
-		sc := signed(t, key, 1, time.Now().Add(time.Hour), nil)
+		sc := signed(t, priv, 1, time.Now().Add(time.Hour), nil)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sc)
 	})
@@ -179,19 +187,17 @@ func TestPullTLSPinAndWrongCert(t *testing.T) {
 	defer bad.Close()
 
 	tok := filepath.Join(dir, "group.token")
-	keyFile := filepath.Join(dir, "signing.key")
 	goodPEM := filepath.Join(dir, "good.pem")
 	mustWrite(t, tok, "dvg1_test")
-	mustWrite(t, keyFile, hex.EncodeToString(key))
 	mustWrite(t, goodPEM, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: goodCert})))
 
 	cfg := Config{
-		URL:            good.URL,
-		TokenFile:      tok,
-		InstanceID:     "web-1",
-		CAPin:          PinOfDER(goodCert),
-		CACertFile:     goodPEM,
-		SigningKeyFile: keyFile,
+		URL:        good.URL,
+		TokenFile:  tok,
+		InstanceID: "web-1",
+		CAPin:      PinOfDER(goodCert),
+		CACertFile: goodPEM,
+		VerifyKeys: []string{hex.EncodeToString(pub)},
 	}
 	c, err := OpenClient(cfg, filepath.Join(dir, "state"))
 	if err != nil {
@@ -237,7 +243,7 @@ func TestConfigOffByDefault(t *testing.T) {
 }
 
 func TestSharedSpentRejectsDouble(t *testing.T) {
-	key := testKey(t)
+	_, pub := testSigner(t)
 	dir := t.TempDir()
 	spent := map[string]struct{}{}
 	mux := http.NewServeMux()
@@ -256,10 +262,8 @@ func TestSharedSpentRejectsDouble(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	tok := filepath.Join(dir, "group.token")
-	keyFile := filepath.Join(dir, "signing.key")
 	mustWrite(t, tok, "dvg1_test")
-	mustWrite(t, keyFile, hex.EncodeToString(key))
-	c, err := OpenClient(Config{URL: srv.URL, TokenFile: tok, InstanceID: "web-1", SigningKeyFile: keyFile}, filepath.Join(dir, "st"))
+	c, err := OpenClient(Config{URL: srv.URL, TokenFile: tok, InstanceID: "web-1", VerifyKeys: []string{hex.EncodeToString(pub)}}, filepath.Join(dir, "st"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -271,6 +275,116 @@ func TestSharedSpentRejectsDouble(t *testing.T) {
 	}
 	if err := sh.Persist(rec); err != ErrAlreadySpent {
 		t.Fatalf("second: %v", err)
+	}
+}
+
+func TestForgedConfigRejected(t *testing.T) {
+	dir := t.TempDir()
+	st, err := OpenStore(dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	start := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return start }
+	priv, pub := testSigner(t)
+	other, _ := testSigner(t)
+	good := signed(t, priv, 1, start.Add(time.Hour), nil)
+	if _, err := st.Accept(good, pubs(pub)); err != nil {
+		t.Fatalf("genuine: %v", err)
+	}
+	forged := signed(t, other, 2, start.Add(time.Hour), nil)
+	if _, err := st.Accept(forged, pubs(pub)); err != ErrBadSignature {
+		t.Fatalf("forged: %v", err)
+	}
+	// Rotation: a second listed key can verify its own signatures,
+	// but an unlisted key still cannot.
+	_, extra := testSigner(t)
+	listed := []ed25519.PublicKey{pub, extra}
+	if _, err := st.Accept(signed(t, priv, 3, start.Add(time.Hour), nil), listed); err != nil {
+		t.Fatalf("rotated list, original key: %v", err)
+	}
+	if _, err := st.Accept(forged, listed); err != ErrBadSignature {
+		t.Fatalf("unlisted key still forged: %v", err)
+	}
+}
+
+func TestBrickHasNoSigningCapability(t *testing.T) {
+	typ := reflect.TypeOf(Config{})
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		n := strings.ToLower(f.Name + " " + f.Tag.Get("json"))
+		if strings.Contains(n, "signing_key") || strings.Contains(n, "private") || f.Name == "SigningKeyFile" {
+			t.Fatalf("brick config must not hold a signing key: %s", f.Name)
+		}
+	}
+	var c Client
+	if _, ok := any(&c).(interface {
+		Sign(SignedConfig) (SignedConfig, error)
+	}); ok {
+		t.Fatal("Client must not sign")
+	}
+	if _, ok := any(&Store{}).(interface {
+		Sign(SignedConfig) (SignedConfig, error)
+	}); ok {
+		t.Fatal("Store must not sign")
+	}
+	// LoadVerifyKeys must refuse a private-key PEM.
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	if _, err := LoadVerifyKeys([]string{string(pemBytes)}, ""); err == nil {
+		t.Fatal("private key PEM must be refused")
+	}
+}
+
+func TestSharedSpentUnreachableFailsClosed(t *testing.T) {
+	_, pub := testSigner(t)
+	dir := t.TempDir()
+	tok := filepath.Join(dir, "group.token")
+	mustWrite(t, tok, "dvg1_test")
+	// Nothing listening: the shared store is configured but unreachable.
+	c, err := OpenClient(Config{
+		URL:        "http://127.0.0.1:1",
+		TokenFile:  tok,
+		InstanceID: "web-1",
+		VerifyKeys: []string{hex.EncodeToString(pub)},
+	}, filepath.Join(dir, "st"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	local := &memSpent{}
+	sh := &SharedSpent{Local: local, Client: c}
+	rec := persistRec("pay:abcd")
+	if err := sh.Persist(rec); !errors.Is(err, ErrSpentUnreachable) {
+		t.Fatalf("unreachable: %v", err)
+	}
+	if local.n != 0 {
+		t.Fatalf("local store written on outage: %d", local.n)
+	}
+	// A later attempt still does not mark the token spent locally
+	// (no double spend when the shared store returns).
+	if err := sh.Persist(rec); !errors.Is(err, ErrSpentUnreachable) {
+		t.Fatalf("second unreachable: %v", err)
+	}
+	if local.n != 0 {
+		t.Fatalf("local store written on retry: %d", local.n)
+	}
+}
+
+func TestSharedSpentLocalOnlyWhenUnconfigured(t *testing.T) {
+	local := &memSpent{}
+	sh := &SharedSpent{Local: local}
+	if err := sh.Persist(persistRec("pay:only-local")); err != nil {
+		t.Fatalf("local: %v", err)
+	}
+	if local.n != 1 {
+		t.Fatalf("expected one local write, got %d", local.n)
 	}
 }
 

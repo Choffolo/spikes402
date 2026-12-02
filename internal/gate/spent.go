@@ -298,6 +298,12 @@ func (s *spentSet) persist(id string, e spentEntry) error {
 		return nil
 	}
 	if err := s.store.Persist(toSpentRecord(id, e)); err != nil {
+		// A configured shared store must fail closed with a clear
+		// error. Mapping it to errBusy would hide the outage and
+		// (via challenge()) risk issuing more invoices.
+		if errors.Is(err, persist.ErrSharedUnreachable) || errors.Is(err, persist.ErrAlreadySpent) {
+			return err
+		}
 		return errBusy
 	}
 	return nil

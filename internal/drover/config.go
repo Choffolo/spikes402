@@ -30,9 +30,13 @@ type Config struct {
 	// URL is https. Combined with CAPin so default chain verification
 	// stays on and a wrong certificate is still refused.
 	CACertFile string `json:"ca_cert,omitempty"`
-	// SigningKeyFile is a 0600 file with the 32-byte HMAC key (hex) used
-	// to verify signed configs. Never printed.
-	SigningKeyFile string `json:"signing_key_file,omitempty"`
+	// VerifyKeys are Ed25519 public keys (32-byte hex or PEM) used to
+	// verify signed configs. The brick never holds a private key.
+	// More than one key is allowed so a rotation can overlap.
+	VerifyKeys []string `json:"verify_keys,omitempty"`
+	// VerifyKeysFile is a file of public keys (PEM or one hex key per
+	// line). Combined with VerifyKeys.
+	VerifyKeysFile string `json:"verify_keys_file,omitempty"`
 	// PullInterval is how often to pull (default 1m). JSON is a duration string.
 	PullInterval string `json:"pull_interval,omitempty"`
 }
@@ -59,8 +63,11 @@ func (c *Config) Validate() error {
 	if c == nil || !c.Enabled() {
 		return nil
 	}
-	if c.TokenFile == "" || c.InstanceID == "" || c.SigningKeyFile == "" {
-		return fmt.Errorf(`drover: token_file, instance_id and signing_key_file are required when "url" is set`)
+	if c.TokenFile == "" || c.InstanceID == "" {
+		return fmt.Errorf(`drover: token_file and instance_id are required when "url" is set`)
+	}
+	if len(c.VerifyKeys) == 0 && strings.TrimSpace(c.VerifyKeysFile) == "" {
+		return fmt.Errorf(`drover: verify_keys or verify_keys_file is required when "url" is set`)
 	}
 	if strings.HasPrefix(strings.ToLower(c.URL), "https://") && (c.CAPin == "" || c.CACertFile == "") {
 		return fmt.Errorf("drover: ca_pin and ca_cert are required for https")

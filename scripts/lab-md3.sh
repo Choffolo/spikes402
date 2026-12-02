@@ -1,6 +1,8 @@
 #!/bin/sh
-# M-D3 lab: cut the link, expired/prudent mode, silent flag,
-# older-config replay, wrong certificate, ssh_gate auto-revert.
+# Lab: cut the link, expired/prudent mode, silent flag,
+# older-config replay, wrong certificate, ssh_gate auto-revert,
+# Ed25519 (forged config rejected; brick cannot sign),
+# spent-store outage fails closed (no local fallback, no double spend).
 # This box only. Never prints tokens or keys. Tears down on exit.
 # Usage: from the drover or spikes402 repo root, ./scripts/lab-md3.sh
 set -eu
@@ -14,6 +16,8 @@ SPIKES402_DIR=${SPIKES402_DIR:-}
 if [ -z "$DROVER_DIR" ]; then
   if [ -f "$HERE/cmd/drover/main.go" ]; then
     DROVER_DIR=$HERE
+  elif [ -f /workspace/drover-md4/cmd/drover/main.go ]; then
+    DROVER_DIR=/workspace/drover-md4
   elif [ -f /workspace/drover-md3/cmd/drover/main.go ]; then
     DROVER_DIR=/workspace/drover-md3
   fi
@@ -21,6 +25,8 @@ fi
 if [ -z "$SPIKES402_DIR" ]; then
   if [ -f "$HERE/cmd/spikes402/main.go" ]; then
     SPIKES402_DIR=$HERE
+  elif [ -f /workspace/spikes402-md4/cmd/spikes402/main.go ]; then
+    SPIKES402_DIR=/workspace/spikes402-md4
   elif [ -f /workspace/spikes402-md3/cmd/spikes402/main.go ]; then
     SPIKES402_DIR=/workspace/spikes402-md3
   fi
@@ -44,7 +50,7 @@ echo "lab-md3: workdir is ephemeral (secrets not shown)"
 # Unit tests cover replay, wrong pin, expiry/prudent, and ssh revert
 # even when the sibling repo is not checked out.
 if [ -n "$SPIKES402_DIR" ]; then
-  echo "lab-md3: brick unit tests (replay, pin, revert, expiry)"
+  echo "lab-md3: brick unit tests (replay, pin, revert, expiry, ed25519, spent fail-closed)"
   (cd "$SPIKES402_DIR" && go test -count=1 -timeout 60s ./internal/drover/)
 else
   echo "lab-md3: spikes402 checkout not found; skipped brick unit tests" >&2
@@ -169,10 +175,11 @@ python3 -m http.server 18711 --bind 127.0.0.1 --directory "$WORKDIR/origin" \
   >"$WORKDIR/origin.log" 2>&1 &
 PIDS="$PIDS $!"
 
-# Brick config (no secrets in the file; token and signing key are paths)
-# signing.key is written by drover Open; do not print it.
-# Copy only the Drover leaf cert, never the key, into the brick workdir.
+# Brick config (no secrets in the file; token and keys are paths).
+# Copy only the Drover leaf cert and the Ed25519 public key, never
+# the TLS or signing private keys, into the brick workdir.
 cp "$WORKDIR/drover-state/tls-cert.pem" "$WORKDIR/brick-ca.pem"
+cp "$WORKDIR/drover-state/signing.ed25519.pub" "$WORKDIR/brick-verify.keys"
 cat > "$WORKDIR/brick.json" <<JSON
 {
   "listen": "127.0.0.1:18712",
@@ -192,7 +199,7 @@ cat > "$WORKDIR/brick.json" <<JSON
     "technology": "compose",
     "ca_pin": "$PIN",
     "ca_cert": "$WORKDIR/brick-ca.pem",
-    "signing_key_file": "$WORKDIR/drover-state/signing.key",
+    "verify_keys_file": "$WORKDIR/brick-verify.keys",
     "pull_interval": "1s"
   }
 }
