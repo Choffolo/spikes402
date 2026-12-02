@@ -27,7 +27,11 @@ func TLSConfig(pin string) (*tls.Config, error) {
 		return nil, fmt.Errorf("drover: invalid ca_pin")
 	}
 	return &tls.Config{
-		MinVersion:         tls.VersionTLS12,
+		MinVersion: tls.VersionTLS12,
+		// Default chain verification cannot apply a leaf pin, so we skip
+		// it and accept only a certificate whose sha256 pin matches.
+		// lgtm[go/disabled-certificate-check]
+		// codeql[go/disabled-certificate-check]
 		InsecureSkipVerify: true, // #nosec G402 -- pin is checked in VerifyPeerCertificate
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {
