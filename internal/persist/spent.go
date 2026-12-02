@@ -22,6 +22,15 @@ const (
 	pruneEvery = 5 * time.Minute
 )
 
+// ErrAlreadySpent is returned when a shared spent-token store has
+// already recorded this hash on another replica.
+var ErrAlreadySpent = errors.New("token already spent on another replica")
+
+// ErrSharedUnreachable is returned when a shared spent-token store is
+// configured but cannot be reached. Callers must fail closed and must
+// not fall back to a local store.
+var ErrSharedUnreachable = errors.New("shared spent store unreachable")
+
 // SpentRecord is one spent-token entry as stored on disk. IDs are the
 // same strings the gate uses ("pay:<hex>", "pow:<hex>"). No secrets.
 type SpentRecord struct {

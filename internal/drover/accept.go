@@ -1,6 +1,7 @@
 package drover
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"os"
@@ -119,9 +120,9 @@ func (s *Store) PrudentNeeded(now time.Time) bool {
 // Accept verifies a pulled config and records it as last good when valid.
 // Older versions are rejected. An expired payload is refused and, if a
 // last good config exists, the caller should enter prudent mode.
-func (s *Store) Accept(sc SignedConfig, key []byte) (Decision, error) {
+func (s *Store) Accept(sc SignedConfig, pubs []ed25519.PublicKey) (Decision, error) {
 	now := s.now()
-	if !VerifyHMAC(key, sc) {
+	if !Verify(sc, pubs) {
 		return Decision{Reason: "bad signature"}, ErrBadSignature
 	}
 	if s.hasLast && sc.Version < s.last.Version {

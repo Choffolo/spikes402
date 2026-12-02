@@ -2,8 +2,8 @@ package drover
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,17 +15,18 @@ import (
 )
 
 // Client is the outbound pull client. It never logs the install token
-// or the signing key.
+// or any key material.
 type Client struct {
 	cfg   Config
 	token string
-	key   []byte
+	pubs  []ed25519.PublicKey
 	store *Store
 	httpc *http.Client
 	now   func() time.Time
 }
 
-// OpenClient reads secret files and builds a Client. Secrets are not logged.
+// OpenClient reads the install token and public verify keys and builds a Client.
+// Secrets and keys are not logged.
 func OpenClient(cfg Config, stateDir string) (*Client, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -34,13 +35,9 @@ func OpenClient(cfg Config, stateDir string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("drover token_file: %w", err)
 	}
-	keyHex, err := readSecretFile(cfg.SigningKeyFile)
+	pubs, err := LoadVerifyKeys(cfg.VerifyKeys, cfg.VerifyKeysFile)
 	if err != nil {
-		return nil, fmt.Errorf("drover signing_key_file: %w", err)
-	}
-	key, err := hex.DecodeString(keyHex)
-	if err != nil || len(key) != 32 {
-		return nil, fmt.Errorf("drover signing_key_file is not a 32-byte hex key")
+		return nil, err
 	}
 	st, err := OpenStore(stateDir)
 	if err != nil {
@@ -58,7 +55,7 @@ func OpenClient(cfg Config, stateDir string) (*Client, error) {
 		}
 		httpc.Transport = &http.Transport{TLSClientConfig: tlsCfg, Proxy: nil}
 	}
-	return &Client{cfg: cfg, token: token, key: key, store: st, httpc: httpc, now: time.Now}, nil
+	return &Client{cfg: cfg, token: token, pubs: pubs, store: st, httpc: httpc, now: time.Now}, nil
 }
 
 // Store returns the last-good / revert store.
@@ -106,7 +103,7 @@ func (c *Client) Pull(runningVersion int, status string) (Decision, error) {
 	if err := json.Unmarshal(raw, &sc); err != nil {
 		return Decision{}, err
 	}
-	return c.store.Accept(sc, c.key)
+	return c.store.Accept(sc, c.pubs)
 }
 
 // Spend reports a SHA-256 hash of a spent token id to the shared store.
