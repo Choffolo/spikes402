@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Choffolo/spikes402/internal/botid"
+	"github.com/Choffolo/spikes402/internal/drover"
 	"github.com/Choffolo/spikes402/internal/gate"
 	"github.com/Choffolo/spikes402/internal/lightning"
 	"github.com/Choffolo/spikes402/pow"
@@ -111,6 +112,11 @@ type Config struct {
 	// ("example.com:8443", "[2001:db8::1]:8443"). Signatures made for any
 	// other host are refused, so they cannot be relayed from another site.
 	PublicHosts []string `json:"public_hosts"`
+
+	// Drover, if set with a URL, enables the optional outbound pull
+	// client (off by default). The wall connects out; it keeps the last
+	// good signed config if Drover is unreachable.
+	Drover *drover.Config `json:"drover,omitempty"`
 
 	Admin    Admin    `json:"admin"`
 	Withdraw Withdraw `json:"withdraw"`
@@ -370,6 +376,9 @@ func (c *Config) complete() error {
 		return err
 	}
 	if err := gate.CheckSSHGate(c.SSHGate); err != nil {
+		return err
+	}
+	if err := c.Drover.Validate(); err != nil {
 		return err
 	}
 	if c.PowAlgorithm == pow.Argon2id && c.Argon2MemoryMiB > c.Argon2MaxMemoryMiB {
