@@ -171,6 +171,8 @@ PIDS="$PIDS $!"
 
 # Brick config (no secrets in the file; token and signing key are paths)
 # signing.key is written by drover Open; do not print it.
+# Copy only the Drover leaf cert, never the key, into the brick workdir.
+cp "$WORKDIR/drover-state/tls-cert.pem" "$WORKDIR/brick-ca.pem"
 cat > "$WORKDIR/brick.json" <<JSON
 {
   "listen": "127.0.0.1:18712",
@@ -189,6 +191,7 @@ cat > "$WORKDIR/brick.json" <<JSON
     "site": "shop-a",
     "technology": "compose",
     "ca_pin": "$PIN",
+    "ca_cert": "$WORKDIR/brick-ca.pem",
     "signing_key_file": "$WORKDIR/drover-state/signing.key",
     "pull_interval": "1s"
   }

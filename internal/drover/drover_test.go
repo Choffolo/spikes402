@@ -180,14 +180,17 @@ func TestPullTLSPinAndWrongCert(t *testing.T) {
 
 	tok := filepath.Join(dir, "group.token")
 	keyFile := filepath.Join(dir, "signing.key")
+	goodPEM := filepath.Join(dir, "good.pem")
 	mustWrite(t, tok, "dvg1_test")
 	mustWrite(t, keyFile, hex.EncodeToString(key))
+	mustWrite(t, goodPEM, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: goodCert})))
 
 	cfg := Config{
 		URL:            good.URL,
 		TokenFile:      tok,
 		InstanceID:     "web-1",
 		CAPin:          PinOfDER(goodCert),
+		CACertFile:     goodPEM,
 		SigningKeyFile: keyFile,
 	}
 	c, err := OpenClient(cfg, filepath.Join(dir, "state"))
@@ -212,7 +215,15 @@ func TestPullTLSPinAndWrongCert(t *testing.T) {
 		t.Fatal("wrong certificate should be rejected")
 	}
 
-	_ = badCert
+	cfg.URL = good.URL
+	cfg.CAPin = PinOfDER(badCert)
+	c3, err := OpenClient(cfg, filepath.Join(dir, "state3"))
+	if err != nil {
+		t.Fatalf("open3: %v", err)
+	}
+	if err := c3.Register(); err == nil {
+		t.Fatal("mismatched pin should be rejected")
+	}
 }
 
 func TestConfigOffByDefault(t *testing.T) {

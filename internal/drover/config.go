@@ -26,6 +26,10 @@ type Config struct {
 	// CAPin is "sha256:" plus the hex SHA-256 of Drover's leaf certificate
 	// (DER). Required when URL is https. See docs in Drover INSTALLATIONS.md.
 	CAPin string `json:"ca_pin,omitempty"`
+	// CACertFile is a PEM of Drover's leaf (or issuing CA). Required when
+	// URL is https. Combined with CAPin so default chain verification
+	// stays on and a wrong certificate is still refused.
+	CACertFile string `json:"ca_cert,omitempty"`
 	// SigningKeyFile is a 0600 file with the 32-byte HMAC key (hex) used
 	// to verify signed configs. Never printed.
 	SigningKeyFile string `json:"signing_key_file,omitempty"`
@@ -58,8 +62,8 @@ func (c *Config) Validate() error {
 	if c.TokenFile == "" || c.InstanceID == "" || c.SigningKeyFile == "" {
 		return fmt.Errorf(`drover: token_file, instance_id and signing_key_file are required when "url" is set`)
 	}
-	if strings.HasPrefix(strings.ToLower(c.URL), "https://") && c.CAPin == "" {
-		return fmt.Errorf("drover: ca_pin is required for https")
+	if strings.HasPrefix(strings.ToLower(c.URL), "https://") && (c.CAPin == "" || c.CACertFile == "") {
+		return fmt.Errorf("drover: ca_pin and ca_cert are required for https")
 	}
 	if c.CAPin != "" && !strings.HasPrefix(strings.ToLower(c.CAPin), "sha256:") {
 		return fmt.Errorf(`drover: ca_pin must be "sha256:" followed by a hex digest`)

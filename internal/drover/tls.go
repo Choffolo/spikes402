@@ -19,20 +19,21 @@ func PinOfDER(der []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// TLSConfig returns a client TLS config that accepts only a leaf
-// certificate whose pin matches. Other certificates are rejected.
-func TLSConfig(pin string) (*tls.Config, error) {
+// TLSConfig returns a client TLS config that trusts only certPEM (Drover's
+// leaf or issuing CA) and also requires the leaf pin to match. Default
+// chain verification stays on; a wrong certificate is refused.
+func TLSConfig(pin string, certPEM []byte) (*tls.Config, error) {
 	want := strings.ToLower(strings.TrimSpace(pin))
 	if !strings.HasPrefix(want, "sha256:") || len(want) != len("sha256:")+64 {
 		return nil, fmt.Errorf("drover: invalid ca_pin")
 	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(certPEM) {
+		return nil, fmt.Errorf("drover: ca_cert is not a PEM certificate")
+	}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		// Default chain verification cannot apply a leaf pin, so we skip
-		// it and accept only a certificate whose sha256 pin matches.
-		// lgtm[go/disabled-certificate-check]
-		// codeql[go/disabled-certificate-check]
-		InsecureSkipVerify: true, // #nosec G402 -- pin is checked in VerifyPeerCertificate
+		RootCAs:    pool,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {
 				return fmt.Errorf("drover: server presented no certificate")

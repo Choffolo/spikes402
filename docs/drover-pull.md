@@ -16,16 +16,17 @@ The client is off until `drover.url` is set.
   "site": "shop-a",
   "technology": "compose",
   "ca_pin": "sha256:…",
+  "ca_cert": "/etc/spikes402/drover-tls-cert.pem",
   "signing_key_file": "/etc/spikes402/drover-signing.key",
   "pull_interval": "1m"
 }
 ```
 
 `token_file` and `signing_key_file` are mode 0600. Their contents are
-never printed or logged. `ca_pin` is required for `https` and is the
-`sha256:` digest of Drover's leaf certificate (DER), as printed by
-`drover serve --tls-auto` (the TLS private key is never shown). A
-wrong certificate is refused.
+never printed or logged. For `https`, `ca_cert` (PEM of Drover's leaf
+or issuing CA) and `ca_pin` (`sha256:` digest of the leaf certificate
+DER, as printed by `drover serve --tls-auto`) are both required. The
+TLS private key is never shown. A wrong certificate is refused.
 
 ## Link-cut defenses
 
@@ -40,6 +41,6 @@ wrong certificate is refused.
   the brick (default five minutes, or `ssh_gate_revert_after` on the
   signed config). If no one confirms locally, the previous `ssh_gate`
   is restored, even if Drover is down.
-- **Pinned TLS.** The pin is checked on every connection.
+- **Pinned TLS.** The wall trusts only `ca_cert` and checks the leaf pin on every connection.
 
 The last good signed config is stored in `state_dir/drover-last-good.json`.

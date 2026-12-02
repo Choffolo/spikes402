@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -47,7 +48,11 @@ func OpenClient(cfg Config, stateDir string) (*Client, error) {
 	}
 	httpc := &http.Client{Timeout: 15 * time.Second}
 	if strings.HasPrefix(strings.ToLower(cfg.URL), "https://") {
-		tlsCfg, err := TLSConfig(cfg.CAPin)
+		certPEM, err := os.ReadFile(filepath.Clean(cfg.CACertFile))
+		if err != nil {
+			return nil, fmt.Errorf("drover ca_cert: %w", err)
+		}
+		tlsCfg, err := TLSConfig(cfg.CAPin, certPEM)
 		if err != nil {
 			return nil, err
 		}
