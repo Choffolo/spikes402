@@ -21,6 +21,7 @@ import (
 	"github.com/Choffolo/spikes402/internal/admin"
 	"github.com/Choffolo/spikes402/internal/botid"
 	"github.com/Choffolo/spikes402/internal/config"
+	"github.com/Choffolo/spikes402/internal/drover"
 	"github.com/Choffolo/spikes402/internal/gate"
 	"github.com/Choffolo/spikes402/internal/lightning"
 	"github.com/Choffolo/spikes402/internal/netlimit"
@@ -64,6 +65,7 @@ func main() {
 	var spentStore gate.SpentStore
 	var spentRecords []persist.SpentRecord
 	var intentStore admin.IntentStore
+	var droverClient *drover.Client
 	if secretConfigured {
 		st, err := persist.OpenSpent(cfg.StateDir, secret)
 		if err != nil {
@@ -114,6 +116,19 @@ func main() {
 			sshState.StartPersisting(context.Background(), cfg.StateDir, secret)
 		}
 		log.Printf("SSH gating on, allow %ds, fail closed", cfg.SSHGate.AllowSeconds)
+	}
+
+	if cfg.Drover.Enabled() {
+		c, err := drover.OpenClient(*cfg.Drover, cfg.StateDir)
+		if err != nil {
+			log.Printf("drover pull client: %v (continuing without it)", err)
+		} else {
+			droverClient = c
+			if spentStore != nil {
+				spentStore = wrapSpent(spentStore, droverClient)
+			}
+			log.Printf("drover pull client on, interval %s", cfg.Drover.Interval())
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -213,6 +228,9 @@ func main() {
 		SSHState: sshState,
 	})
 	mux.Handle("/", g)
+	if droverClient != nil {
+		startDroverLoop(droverClient, g, cfg)
+	}
 
 	if cfg.AdminEnabled() {
 		startAdmin(cfg, *configFile, g, monitor, backend, intentStore)

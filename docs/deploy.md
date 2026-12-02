@@ -261,3 +261,7 @@ release notes before bumping that image; keep the volume.
       run it as root.
 - [ ] Use tiny amounts until you have paid a real invoice end-to-end and
       restored a backup.
+
+## Drover (optional)
+
+The outbound pull client is documented in [drover-pull.md](drover-pull.md). It is off by default.

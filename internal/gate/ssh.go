@@ -102,6 +102,35 @@ func sshResource(ip string) string { return hashResource("SSH " + ip) }
 
 func (g *Gate) sshEnabled() bool { return g.opt.SSHGate != nil && g.ssh != nil }
 
+// SetSSHGate replaces the live ssh_gate used by new knocks. A nil gate
+// turns the feature off (new allows fail closed). The confirm-or-revert
+// timer itself is owned by the drover pull client and is independent of
+// Drover being reachable.
+func (g *Gate) SetSSHGate(sg *SSHGate) error {
+	if err := CheckSSHGate(sg); err != nil {
+		return err
+	}
+	if sg != nil && g.ssh == nil {
+		g.ssh = g.opt.SSHState
+		if g.ssh == nil {
+			g.ssh = NewSSHState()
+		}
+		g.sshLim = newRateLimiter(g.opt.ChallengesPerMinute)
+		g.sshPrefixLim = newRateLimiter(loginPrefixFactor * g.opt.ChallengesPerMinute)
+		g.sshWideLim = newRateLimiter(loginWideFactor * g.opt.ChallengesPerMinute)
+		g.sshSlots = newPrefixSlots(sshPrefixSlots)
+		lim, err := g.opt.LoginInvoiceLimits.WithDefaults()
+		if err != nil {
+			return err
+		}
+		g.sshPay = newLoginInvoices(lim)
+		g.sshParams = loginPoW
+		g.sshPre = LoginPreBits
+	}
+	g.opt.SSHGate = sg
+	return nil
+}
+
 func (g *Gate) sshClientIP(r *http.Request) (string, error) {
 	ip := g.clientIP(r)
 	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
