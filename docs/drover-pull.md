@@ -62,3 +62,8 @@ and the local store is not written, so there is no double spend when
 Drover returns and no new invoice is issued for that failure. The
 local store is used only when no shared store is configured
 (single-replica mode).
+
+The Drover-side operator guide (Ed25519 key setup and rotation, first
+real-install checklist, spent-store monitoring, known gaps) is
+[INSTALLATIONS.md in Choffolo/drover](https://github.com/Choffolo/drover/blob/main/docs/INSTALLATIONS.md).
+
