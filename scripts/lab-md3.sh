@@ -221,7 +221,7 @@ while [ "$i" -lt 40 ]; do
   sleep 0.2
 done
 
-PINIMG='ghcr.io/choffolo/spikes402:v0.3.0@sha256:2fbcdf5af4f0cd98b1cd9db8b9b67e89f1d349d7cad4c3e22426ae896e14c30e'
+PINIMG='ghcr.io/choffolo/spikes402:v0.4.0@sha256:0170a70b5de6658905fa28a33be37e1aa602f900ce5c7c192414d01c99d83b0a'
 printf '{"price_sats":2}\n' > "$WORKDIR/v1.json"
 "$DROVER_BIN" rollout start --group shop-a --image "$PINIMG" --settings "$WORKDIR/v1.json" \
   --percent 100 --actor operator --who lab --state "$STATE" >/dev/null
