@@ -263,11 +263,8 @@ func TestSharedSpentRejectsDouble(t *testing.T) {
 		spent[req.Hash] = struct{}{}
 		w.WriteHeader(http.StatusCreated)
 	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	tok := filepath.Join(dir, "group.token")
-	mustWrite(t, tok, "dvg1_test")
-	c, err := OpenClient(Config{URL: srv.URL, TokenFile: tok, InstanceID: "web-1", VerifyKeys: []string{hex.EncodeToString(pub)}}, filepath.Join(dir, "st"))
+	srv, der := startTLSTestServer(t, mux)
+	c, err := OpenClient(testClientConfig(t, dir, srv.URL, der, pub), filepath.Join(dir, "st"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -353,10 +350,14 @@ func TestSharedSpentUnreachableFailsClosed(t *testing.T) {
 	tok := filepath.Join(dir, "group.token")
 	mustWrite(t, tok, "dvg1_test")
 	// Nothing listening: the shared store is configured but unreachable.
+	der, _ := mustCert(t, "unused")
+	mustWrite(t, filepath.Join(dir, "ca.pem"), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
 	c, err := OpenClient(Config{
-		URL:        "http://127.0.0.1:1",
+		URL:        "https://127.0.0.1:1",
 		TokenFile:  tok,
 		InstanceID: "web-1",
+		CAPin:      PinOfDER(der),
+		CACertFile: filepath.Join(dir, "ca.pem"),
 		VerifyKeys: []string{hex.EncodeToString(pub)},
 	}, filepath.Join(dir, "st"))
 	if err != nil {
@@ -505,11 +506,8 @@ func TestPullRejectsOtherInstance(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sc)
 	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	tok := filepath.Join(dir, "group.token")
-	mustWrite(t, tok, "dvg1_test")
-	c, err := OpenClient(Config{URL: srv.URL, TokenFile: tok, InstanceID: "web-1", VerifyKeys: []string{hex.EncodeToString(pub)}}, filepath.Join(dir, "st"))
+	srv, der := startTLSTestServer(t, mux)
+	c, err := OpenClient(testClientConfig(t, dir, srv.URL, der, pub), filepath.Join(dir, "st"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -524,5 +522,31 @@ func TestPullRejectsOtherInstance(t *testing.T) {
 	}
 	if _, ok := c.Store().LastGood(); ok {
 		t.Fatal("last-good should not be recorded for a foreign instance")
+	}
+}
+
+func startTLSTestServer(t *testing.T, h http.Handler) (*httptest.Server, []byte) {
+	t.Helper()
+	der, tlsCfg := mustCert(t, "test")
+	srv := httptest.NewUnstartedServer(h)
+	srv.TLS = tlsCfg
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv, der
+}
+
+func testClientConfig(t *testing.T, dir, rawURL string, certDER []byte, pub ed25519.PublicKey) Config {
+	t.Helper()
+	tok := filepath.Join(dir, "group.token")
+	pemPath := filepath.Join(dir, "ca.pem")
+	mustWrite(t, tok, "dvg1_test")
+	mustWrite(t, pemPath, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})))
+	return Config{
+		URL:        rawURL,
+		TokenFile:  tok,
+		InstanceID: "web-1",
+		CAPin:      PinOfDER(certDER),
+		CACertFile: pemPath,
+		VerifyKeys: []string{hex.EncodeToString(pub)},
 	}
 }

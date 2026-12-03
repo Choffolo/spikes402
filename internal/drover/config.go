@@ -2,6 +2,7 @@ package drover
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -63,13 +64,16 @@ func (c *Config) Validate() error {
 	if c == nil || !c.Enabled() {
 		return nil
 	}
+	if err := requireHTTPS(c.URL); err != nil {
+		return err
+	}
 	if c.TokenFile == "" || c.InstanceID == "" {
 		return fmt.Errorf(`drover: token_file and instance_id are required when "url" is set`)
 	}
 	if len(c.VerifyKeys) == 0 && strings.TrimSpace(c.VerifyKeysFile) == "" {
 		return fmt.Errorf(`drover: verify_keys or verify_keys_file is required when "url" is set`)
 	}
-	if strings.HasPrefix(strings.ToLower(c.URL), "https://") && (c.CAPin == "" || c.CACertFile == "") {
+	if c.CAPin == "" || c.CACertFile == "" {
 		return fmt.Errorf("drover: ca_pin and ca_cert are required for https")
 	}
 	if c.CAPin != "" && !strings.HasPrefix(strings.ToLower(c.CAPin), "sha256:") {
@@ -79,6 +83,15 @@ func (c *Config) Validate() error {
 		if _, err := time.ParseDuration(c.PullInterval); err != nil {
 			return fmt.Errorf("drover: pull_interval: %w", err)
 		}
+	}
+	return nil
+}
+
+// requireHTTPS refuses a missing, invalid, or non-https Drover URL.
+func requireHTTPS(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("drover: url must be https")
 	}
 	return nil
 }
