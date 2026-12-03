@@ -19,7 +19,7 @@ services:
     tmpfs: ["/tmp", "/data", "/config"]
 
   spikes402:
-    image: ghcr.io/choffolo/spikes402:v0.3.0
+    image: ghcr.io/choffolo/spikes402:v0.4.0
     restart: unless-stopped
     network_mode: host
     depends_on: [origin]
