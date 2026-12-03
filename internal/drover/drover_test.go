@@ -65,6 +65,10 @@ func resign(t *testing.T, priv ed25519.PrivateKey, sc SignedConfig) SignedConfig
 
 func pubs(pub ed25519.PublicKey) []ed25519.PublicKey { return []ed25519.PublicKey{pub} }
 
+func accept(s *Store, sc SignedConfig, keys []ed25519.PublicKey) (Decision, error) {
+	return s.Accept(sc, keys, "web-1", "shop-a")
+}
+
 func TestAcceptMonotonicExpiryAndPrudent(t *testing.T) {
 	dir := t.TempDir()
 	st, err := OpenStore(dir)
@@ -75,21 +79,21 @@ func TestAcceptMonotonicExpiryAndPrudent(t *testing.T) {
 	st.now = func() time.Time { return start }
 	priv, pub := testSigner(t)
 
-	d, err := st.Accept(signed(t, priv, 1, start.Add(time.Hour), nil), pubs(pub))
+	d, err := accept(st, signed(t, priv, 1, start.Add(time.Hour), nil), pubs(pub))
 	if err != nil || d.Prudent || d.Config.Version != 1 {
 		t.Fatalf("v1: %+v %v", d, err)
 	}
-	if _, err := st.Accept(signed(t, priv, 0, start.Add(time.Hour), nil), pubs(pub)); err != ErrStaleVersion {
+	if _, err := accept(st, signed(t, priv, 0, start.Add(time.Hour), nil), pubs(pub)); err != ErrStaleVersion {
 		t.Fatalf("older: %v", err)
 	}
 	bad := signed(t, priv, 2, start.Add(time.Hour), nil)
 	bad.Sig = "00"
-	if _, err := st.Accept(bad, pubs(pub)); err != ErrBadSignature {
+	if _, err := accept(st, bad, pubs(pub)); err != ErrBadSignature {
 		t.Fatalf("sig: %v", err)
 	}
 
 	st.now = func() time.Time { return start.Add(2 * time.Hour) }
-	_, err = st.Accept(signed(t, priv, 2, start.Add(time.Hour), nil), pubs(pub))
+	_, err = accept(st, signed(t, priv, 2, start.Add(time.Hour), nil), pubs(pub))
 	if err != ErrExpired {
 		t.Fatalf("expired pull: %v", err)
 	}
@@ -112,14 +116,14 @@ func TestSSHRevertUnconfirmed(t *testing.T) {
 	st.now = func() time.Time { return start }
 	priv, pub := testSigner(t)
 	old := &SSHGate{Helper: "/usr/local/bin/spikes402-ssh-allow", AllowSeconds: 60}
-	if _, err := st.Accept(signed(t, priv, 1, start.Add(time.Hour), old), pubs(pub)); err != nil {
+	if _, err := accept(st, signed(t, priv, 1, start.Add(time.Hour), old), pubs(pub)); err != nil {
 		t.Fatalf("v1: %v", err)
 	}
 	neu := &SSHGate{Helper: "/usr/local/bin/spikes402-ssh-allow", AllowSeconds: 30}
 	sc := signed(t, priv, 2, start.Add(time.Hour), neu)
 	sc.SSHGateRevertAfter = "1s"
 	sc = resign(t, priv, sc)
-	d, err := st.Accept(sc, pubs(pub))
+	d, err := accept(st, sc, pubs(pub))
 	if err != nil || !d.SSHChanged {
 		t.Fatalf("v2: %+v %v", d, err)
 	}
@@ -146,14 +150,14 @@ func TestSSHConfirmStopsRevert(t *testing.T) {
 	st.now = func() time.Time { return start }
 	priv, pub := testSigner(t)
 	old := &SSHGate{Helper: "/usr/local/bin/spikes402-ssh-allow", AllowSeconds: 60}
-	if _, err := st.Accept(signed(t, priv, 1, start.Add(time.Hour), old), pubs(pub)); err != nil {
+	if _, err := accept(st, signed(t, priv, 1, start.Add(time.Hour), old), pubs(pub)); err != nil {
 		t.Fatalf("v1: %v", err)
 	}
 	neu := &SSHGate{Helper: "/usr/local/bin/spikes402-ssh-allow", AllowSeconds: 30}
 	sc := signed(t, priv, 2, start.Add(time.Hour), neu)
 	sc.SSHGateRevertAfter = "1s"
 	sc = resign(t, priv, sc)
-	if _, err := st.Accept(sc, pubs(pub)); err != nil {
+	if _, err := accept(st, sc, pubs(pub)); err != nil {
 		t.Fatalf("v2: %v", err)
 	}
 	st.ConfirmSSH()
@@ -289,21 +293,21 @@ func TestForgedConfigRejected(t *testing.T) {
 	priv, pub := testSigner(t)
 	other, _ := testSigner(t)
 	good := signed(t, priv, 1, start.Add(time.Hour), nil)
-	if _, err := st.Accept(good, pubs(pub)); err != nil {
+	if _, err := accept(st, good, pubs(pub)); err != nil {
 		t.Fatalf("genuine: %v", err)
 	}
 	forged := signed(t, other, 2, start.Add(time.Hour), nil)
-	if _, err := st.Accept(forged, pubs(pub)); err != ErrBadSignature {
+	if _, err := accept(st, forged, pubs(pub)); err != ErrBadSignature {
 		t.Fatalf("forged: %v", err)
 	}
 	// Rotation: a second listed key can verify its own signatures,
 	// but an unlisted key still cannot.
 	_, extra := testSigner(t)
 	listed := []ed25519.PublicKey{pub, extra}
-	if _, err := st.Accept(signed(t, priv, 3, start.Add(time.Hour), nil), listed); err != nil {
+	if _, err := accept(st, signed(t, priv, 3, start.Add(time.Hour), nil), listed); err != nil {
 		t.Fatalf("rotated list, original key: %v", err)
 	}
-	if _, err := st.Accept(forged, listed); err != ErrBadSignature {
+	if _, err := accept(st, forged, listed); err != ErrBadSignature {
 		t.Fatalf("unlisted key still forged: %v", err)
 	}
 }
@@ -439,4 +443,86 @@ func mustCert(t *testing.T, cn string) ([]byte, *tls.Config) {
 	}
 	_ = sha256.Sum256(der)
 	return der, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+}
+
+func TestAcceptRejectsOtherInstanceAndGroup(t *testing.T) {
+	dir := t.TempDir()
+	st, err := OpenStore(dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	start := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return start }
+	priv, pub := testSigner(t)
+	if _, err := accept(st, signed(t, priv, 1, start.Add(time.Hour), nil), pubs(pub)); err != nil {
+		t.Fatalf("own v1: %v", err)
+	}
+
+	other := signed(t, priv, 2, start.Add(time.Hour), nil)
+	other.InstanceID = "web-2"
+	price := 1
+	other.Settings.PriceSats = &price
+	other = resign(t, priv, other)
+	if _, err := accept(st, other, pubs(pub)); err != ErrWrongInstance {
+		t.Fatalf("other instance: %v", err)
+	}
+	last, ok := st.LastGood()
+	if !ok || last.InstanceID != "web-1" || last.Version != 1 {
+		t.Fatalf("last-good should stay web-1 v1, got v%d id=%q ok=%v", last.Version, last.InstanceID, ok)
+	}
+	if last.Settings.PriceSats == nil || *last.Settings.PriceSats != 2 {
+		t.Fatalf("price should stay 2, got %+v", last.Settings.PriceSats)
+	}
+
+	otherGroup := signed(t, priv, 99, start.Add(time.Hour), nil)
+	otherGroup.GroupID = "shop-b"
+	otherGroup = resign(t, priv, otherGroup)
+	if _, err := accept(st, otherGroup, pubs(pub)); err != ErrWrongGroup {
+		t.Fatalf("other group: %v", err)
+	}
+	last, ok = st.LastGood()
+	if !ok || last.GroupID != "shop-a" || last.Version != 1 {
+		t.Fatalf("last-good should stay shop-a v1, got %+v ok=%v", last, ok)
+	}
+
+	if _, err := st.Accept(signed(t, priv, 2, start.Add(time.Hour), nil), pubs(pub), "", "shop-a"); err != ErrWrongInstance {
+		t.Fatalf("empty instance id: %v", err)
+	}
+}
+
+func TestPullRejectsOtherInstance(t *testing.T) {
+	priv, pub := testSigner(t)
+	dir := t.TempDir()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/register", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"group_id":"shop-a","instance_id":"web-1"}`))
+	})
+	mux.HandleFunc("POST /v1/config", func(w http.ResponseWriter, r *http.Request) {
+		sc := signed(t, priv, 1, time.Now().Add(time.Hour), nil)
+		sc.InstanceID = "web-2"
+		sc = resign(t, priv, sc)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sc)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	tok := filepath.Join(dir, "group.token")
+	mustWrite(t, tok, "dvg1_test")
+	c, err := OpenClient(Config{URL: srv.URL, TokenFile: tok, InstanceID: "web-1", VerifyKeys: []string{hex.EncodeToString(pub)}}, filepath.Join(dir, "st"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := c.Register(); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if c.groupID != "shop-a" {
+		t.Fatalf("group id from register: %q", c.groupID)
+	}
+	if _, err := c.Pull(0, ""); err != ErrWrongInstance {
+		t.Fatalf("pull other instance: %v", err)
+	}
+	if _, ok := c.Store().LastGood(); ok {
+		t.Fatal("last-good should not be recorded for a foreign instance")
+	}
 }

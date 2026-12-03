@@ -17,12 +17,13 @@ import (
 // Client is the outbound pull client. It never logs the install token
 // or any key material.
 type Client struct {
-	cfg   Config
-	token string
-	pubs  []ed25519.PublicKey
-	store *Store
-	httpc *http.Client
-	now   func() time.Time
+	cfg     Config
+	token   string
+	pubs    []ed25519.PublicKey
+	store   *Store
+	httpc   *http.Client
+	now     func() time.Time
+	groupID string
 }
 
 // OpenClient reads the install token and public verify keys and builds a Client.
@@ -55,7 +56,11 @@ func OpenClient(cfg Config, stateDir string) (*Client, error) {
 		}
 		httpc.Transport = &http.Transport{TLSClientConfig: tlsCfg, Proxy: nil}
 	}
-	return &Client{cfg: cfg, token: token, pubs: pubs, store: st, httpc: httpc, now: time.Now}, nil
+	c := &Client{cfg: cfg, token: token, pubs: pubs, store: st, httpc: httpc, now: time.Now}
+	if last, ok := st.LastGood(); ok {
+		c.groupID = last.GroupID
+	}
+	return c, nil
 }
 
 // Store returns the last-good / revert store.
@@ -70,11 +75,17 @@ func (c *Client) Register() error {
 	if c.cfg.Technology != "" {
 		body["technology"] = c.cfg.Technology
 	}
-	code, _, err := c.post("/v1/register", body)
+	code, raw, err := c.post("/v1/register", body)
 	if err != nil {
 		return err
 	}
 	if code == http.StatusCreated || code == http.StatusConflict {
+		var resp struct {
+			GroupID string `json:"group_id"`
+		}
+		if json.Unmarshal(raw, &resp) == nil && resp.GroupID != "" {
+			c.groupID = resp.GroupID
+		}
 		return nil
 	}
 	return fmt.Errorf("drover register: HTTP %d", code)
@@ -103,7 +114,7 @@ func (c *Client) Pull(runningVersion int, status string) (Decision, error) {
 	if err := json.Unmarshal(raw, &sc); err != nil {
 		return Decision{}, err
 	}
-	return c.store.Accept(sc, c.pubs)
+	return c.store.Accept(sc, c.pubs, c.cfg.InstanceID, c.groupID)
 }
 
 // Spend reports a SHA-256 hash of a spent token id to the shared store.
