@@ -31,10 +31,11 @@ private key, then drop the old public key after in-flight configs have
 expired. The brick cannot sign. `signing_key_file` (the old shared HMAC
 key) is no longer used.
 
-For `https`, `ca_cert` (PEM of Drover's leaf or issuing CA) and
-`ca_pin` (`sha256:` digest of the leaf certificate DER, as printed by
-`drover serve --tls-auto`) are both required. TLS and signing keys are
-never shown. A wrong certificate is refused.
+`drover.url` must be `https`; a plain `http` URL is refused. `ca_cert`
+(PEM of Drover's leaf or issuing CA) and `ca_pin` (`sha256:` digest of
+the leaf certificate DER, as printed by `drover serve --tls-auto`) are
+both required. TLS and signing keys are never shown. A wrong
+certificate is refused.
 
 ## Link-cut defenses
 
