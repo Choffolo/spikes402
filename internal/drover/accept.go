@@ -11,10 +11,12 @@ import (
 
 // Errors returned when a pulled config is refused.
 var (
-	ErrBadSignature = errors.New("drover: bad signature")
-	ErrStaleVersion = errors.New("drover: signed config is older than the last good one")
-	ErrExpired      = errors.New("drover: signed config has expired")
-	ErrNoLastGood   = errors.New("drover: no last-good config")
+	ErrBadSignature  = errors.New("drover: bad signature")
+	ErrStaleVersion  = errors.New("drover: signed config is older than the last good one")
+	ErrExpired       = errors.New("drover: signed config has expired")
+	ErrWrongInstance = errors.New("drover: signed config is for a different instance")
+	ErrWrongGroup    = errors.New("drover: signed config is for a different group")
+	ErrNoLastGood    = errors.New("drover: no last-good config")
 )
 
 // Tight invoice / challenge caps used in prudent mode.
@@ -118,12 +120,27 @@ func (s *Store) PrudentNeeded(now time.Time) bool {
 }
 
 // Accept verifies a pulled config and records it as last good when valid.
-// Older versions are rejected. An expired payload is refused and, if a
-// last good config exists, the caller should enter prudent mode.
-func (s *Store) Accept(sc SignedConfig, pubs []ed25519.PublicKey) (Decision, error) {
+// The payload must be signed for this instance (and this group, once it
+// is known). Older versions are rejected. An expired payload is refused
+// and, if a last good config exists, the caller should enter prudent mode.
+func (s *Store) Accept(sc SignedConfig, pubs []ed25519.PublicKey, instanceID, groupID string) (Decision, error) {
 	now := s.now()
 	if !Verify(sc, pubs) {
 		return Decision{Reason: "bad signature"}, ErrBadSignature
+	}
+	if instanceID == "" || sc.InstanceID != instanceID {
+		return Decision{Reason: "wrong instance"}, ErrWrongInstance
+	}
+	wantGroup := groupID
+	if wantGroup == "" && s.hasLast {
+		wantGroup = s.last.GroupID
+	}
+	if wantGroup != "" && sc.GroupID != wantGroup {
+		d := Decision{Reason: "wrong group"}
+		if s.hasLast {
+			d.Config = s.last
+		}
+		return d, ErrWrongGroup
 	}
 	if s.hasLast && sc.Version < s.last.Version {
 		return Decision{Config: s.last, Reason: "stale version"}, ErrStaleVersion

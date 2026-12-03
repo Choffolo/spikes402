@@ -38,6 +38,9 @@ never shown. A wrong certificate is refused.
 
 ## Link-cut defenses
 
+- **Instance and group.** A signed config is only applied if its
+  `instance_id` is this wall, and (once the group is known, from
+  registration or the last good config) if its `group_id` matches too.
 - **Monotonic version.** A signed config older than the last good one
   is rejected.
 - **Expiry and prudent mode.** When `expires_at` has passed, or Drover
