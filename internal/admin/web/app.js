@@ -173,6 +173,9 @@ function fillSettings(s) {
   $("f-pause").checked = !!s.paused;
   $("f-pause-bits").value = s.paused_pow_difficulty;
   $("f-pause-bits").disabled = state.role !== "admin";
+  const ap = s.autopilot || {};
+  $("f-ap-mode").value = ap.mode || "keep"; $("f-ap-min").value = ap.min_bits; $("f-ap-max").value = ap.max_bits; $("f-ap-hours").value = ap.max_hours;
+  for (const id of ["f-ap-mode", "f-ap-min", "f-ap-max", "f-ap-hours"]) $(id).disabled = state.role !== "admin";
   showPauseTime();
   $("f-pause").disabled = state.role !== "admin";
   fillProtect(s.protect);
@@ -289,6 +292,11 @@ $("f-pause-bits").addEventListener("input", showPauseTime);
 function weakenReasons(cur, ch) {
   const why = [];
   if (ch.paused_pow_difficulty != null && ch.paused_pow_difficulty < cur.paused_pow_difficulty) why.push("the slow-mode difficulty would fall");
+  if (ch.autopilot) {
+    const a = cur.autopilot || {}, b = ch.autopilot;
+    if (a.mode !== "keep" && b.mode === "keep") why.push("the autopilot would stop protecting on its own");
+    else if (b.min_bits < a.min_bits || b.max_bits < a.max_bits || b.max_hours < a.max_hours) why.push("the autopilot limits would be lowered");
+  }
   if (ch.paused === false && cur.paused) why.push("slow mode would end (unpause): proof-of-work gets easier");
   if (ch.price_sats != null && ch.price_sats < cur.price_sats) why.push("the default price would fall");
   if (ch.pow_seconds_per_sat != null && ch.pow_seconds_per_sat < cur.pow_seconds_per_sat) why.push("proof-of-work would get easier");
@@ -318,6 +326,8 @@ $("set-form").addEventListener("submit", async (e) => {
   try {
     if ($("f-pause").checked !== !!cur.paused) ch.paused = $("f-pause").checked;
     if (+$("f-pause-bits").value !== cur.paused_pow_difficulty) ch.paused_pow_difficulty = +$("f-pause-bits").value;
+    const ap = {mode: $("f-ap-mode").value, min_bits: +$("f-ap-min").value, max_bits: +$("f-ap-max").value, max_hours: +$("f-ap-hours").value};
+    if (JSON.stringify(ap) !== JSON.stringify(cur.autopilot)) ch.autopilot = ap;
     if (+$("f-price").value !== cur.price_sats) ch.price_sats = +$("f-price").value;
     const protect = readProtect();
     if (JSON.stringify(protect) !== JSON.stringify(cur.protect || [])) ch.protect = protect;

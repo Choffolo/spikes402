@@ -103,7 +103,7 @@ Nothing is wrong with your device or connection. Press the button to start, and 
 <h2>Solve the puzzle</h2>
 <p>Your browser searches for a number that unlocks this page: about {{.Attempts}} attempts, using your CPU.
 <noscript>This needs JavaScript.</noscript></p>
-<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}"{{if not .Slow}} data-autostart="1"{{end}}>
+<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}"{{if .Slow}} data-slow-bits="{{.PoW.Difficulty}}" data-status="{{.WallStatus}}"{{end}}{{if not .Slow}} data-autostart="1"{{end}}>
   <button type="button" id="pow-go">Solve the puzzle</button>
   <div id="pow-panel" hidden>
     <svg id="pow-rings" viewBox="0 0 72 72" aria-hidden="true">
@@ -143,7 +143,7 @@ Nothing is wrong with your device or connection. Press the button to start, and 
 <h2>Solve the puzzle</h2>
 <p>Your browser searches for a number that unlocks this page: about {{.Attempts}} attempts, using your CPU.
 <noscript>This needs JavaScript.</noscript></p>
-<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}">
+<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}"{{if .Slow}} data-slow-bits="{{.PoW.Difficulty}}" data-status="{{.WallStatus}}"{{end}}>
   <button type="button" id="pow-go">Solve the puzzle</button>
   <div id="pow-panel" hidden>
     <svg id="pow-rings" viewBox="0 0 72 72" aria-hidden="true">
@@ -287,6 +287,8 @@ func (g *Gate) serveReserved(w http.ResponseWriter, r *http.Request) {
 		g.serveSSHReserved(w, r)
 	case ClaimPath:
 		g.serveClaim(w, r)
+	case WallStatusPath:
+		g.serveWallStatus(w, r)
 	case StatsPath:
 		if g.opt.PublicStats != nil {
 			g.opt.PublicStats.ServeHTTP(w, r)
@@ -390,19 +392,20 @@ const WallModePowFirst = "pow_first"
 func writeHTML(w io.Writer, b challengeBody, qr template.URL, powFirst bool, siege string) {
 	data := struct {
 		challengeBody
-		QR        template.URL
-		Script    template.HTML
-		LD        template.HTML
-		Logo      template.HTML
-		Favicon   template.URL
-		Solve     bool   // the browser can solve this puzzle (not Argon2id)
-		Attempts  string // expected attempts, for the page text
-		WorkerSrc string
-		Claim     string
-		SatUnit   string
-		PowFirst  bool
-		Siege     string
-	}{Siege: siege, challengeBody: b, QR: qr, LD: ldJSON(b.Preview), Logo: logoHome, Favicon: logoFavicon, WorkerSrc: workerSrc, Claim: ClaimPath, SatUnit: satUnit(b.PriceSats), PowFirst: powFirst}
+		QR         template.URL
+		Script     template.HTML
+		LD         template.HTML
+		Logo       template.HTML
+		Favicon    template.URL
+		Solve      bool   // the browser can solve this puzzle (not Argon2id)
+		Attempts   string // expected attempts, for the page text
+		WorkerSrc  string
+		Claim      string
+		WallStatus string
+		SatUnit    string
+		PowFirst   bool
+		Siege      string
+	}{Siege: siege, challengeBody: b, QR: qr, LD: ldJSON(b.Preview), Logo: logoHome, Favicon: logoFavicon, WorkerSrc: workerSrc, Claim: ClaimPath, WallStatus: WallStatusPath, SatUnit: satUnit(b.PriceSats), PowFirst: powFirst}
 	var scripts string
 	if b.L402 != nil {
 		scripts += "<script>" + weblnJS + "</script>\n"

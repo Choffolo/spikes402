@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"sync"
 	"time"
 
 	"github.com/Choffolo/spikes402/internal/config"
@@ -36,26 +37,24 @@ func runDroverLoop(c *drover.Client, g *gate.Gate, every time.Duration) {
 		running = last.Version
 	}
 	status := ""
+	ap := newAutopilot(g)
+	go func() {
+		for now := range time.Tick(time.Minute) {
+			apMu.Lock()
+			ap.tick(now)
+			apMu.Unlock()
+		}
+	}()
 	for {
 		d, err := c.Pull(running, status)
 		if err != nil {
-			// Unreachable or rejected: keep last good, maybe prudent.
 			log.Printf("drover: pull: %v", d.Reason)
-			applyDrover(g, d)
-			if d.Prudent {
-				status = "prudent"
-			}
-		} else {
-			applyDrover(g, d)
-			if d.Config.Version > 0 {
-				running = d.Config.Version
-			}
-			if d.Prudent {
-				status = "prudent"
-			} else {
-				status = "ok"
-			}
+		} else if d.Config.Version > 0 {
+			running = d.Config.Version
 		}
+		apMu.Lock()
+		status = handlePull(g, ap, time.Now(), d, err, status)
+		apMu.Unlock()
 		if gate, did := c.Store().TickRevert(time.Now()); did {
 			if err := g.SetSSHGate(toGateSSH(gate)); err != nil {
 				log.Printf("drover: ssh_gate revert: %v", err)
@@ -66,6 +65,32 @@ func runDroverLoop(c *drover.Client, g *gate.Gate, every time.Duration) {
 		time.Sleep(every)
 	}
 }
+
+// handlePull applies one pull result and returns the status to report.
+// A valid config first undoes the autopilot, then applies (signed values
+// win). A failed pull does not re-apply the last good config, which is
+// already in force, so a local change made while the link is down stays;
+// only the switch to prudent mode is applied, once. Then the autopilot
+// counts the failure.
+func handlePull(g *gate.Gate, ap *autopilot, now time.Time, d drover.Decision, err error, status string) string {
+	if err == nil {
+		ap.pulled(now, true, false)
+		applyDrover(g, d)
+		return "ok"
+	}
+	if d.Prudent && status != "prudent" {
+		applyDrover(g, d)
+		ap.reassert()
+	}
+	ap.pulled(now, false, d.Prudent)
+	if d.Prudent {
+		return "prudent"
+	}
+	return status
+}
+
+// apMu serialises the autopilot's pull and tick paths.
+var apMu sync.Mutex
 
 func applyDrover(g *gate.Gate, d drover.Decision) {
 	if d.Config.Version == 0 && !d.Prudent {
@@ -84,6 +109,14 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 	}
 	if s.Paused != nil {
 		live.Paused = *s.Paused
+	}
+	if a := s.Autopilot; a != nil {
+		ga := gate.Autopilot{Mode: a.Mode, MinBits: a.MinBits, MaxBits: a.MaxBits, MaxHours: a.MaxHours}
+		if err := ga.Validate(); err != nil {
+			log.Printf("drover: autopilot ignored: %v", err)
+		} else {
+			live.Autopilot = ga
+		}
 	}
 	if s.PausedPoWDifficulty != nil && *s.PausedPoWDifficulty >= 0 && *s.PausedPoWDifficulty <= pow.MaxDifficulty {
 		live.PausedPoWDifficulty = *s.PausedPoWDifficulty

@@ -661,6 +661,20 @@ func TestPausedDifficultyPermissions(t *testing.T) {
 	}
 }
 
+func TestAutopilotPermissions(t *testing.T) {
+	e := newEnv(t, `,"ai_can_apply":true`)
+	ap := map[string]any{"mode": "pause"}
+	if rec, out := e.call("PUT", "/api/settings", aiKey, map[string]any{"autopilot": ap}); rec.Code != 403 {
+		t.Fatalf("AI changed the autopilot: %d %v", rec.Code, out)
+	}
+	if rec, out := e.call("PUT", "/api/settings", adminKey, map[string]any{"autopilot": map[string]any{"mode": "open"}}); rec.Code != 400 {
+		t.Fatalf("bad mode accepted: %d %v", rec.Code, out)
+	}
+	if rec, out := e.call("PUT", "/api/settings", adminKey, map[string]any{"autopilot": ap}); rec.Code != 200 || e.gate.Settings().Autopilot.Mode != "pause" {
+		t.Fatalf("admin: %d %v", rec.Code, out)
+	}
+}
+
 func TestSettingsPersistInOverrides(t *testing.T) {
 	e := newEnv(t, "")
 	before, err := os.ReadFile(e.file)

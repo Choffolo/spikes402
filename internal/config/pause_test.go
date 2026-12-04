@@ -72,3 +72,64 @@ func TestLoweringPausedDifficultyWeakens(t *testing.T) {
 		t.Fatalf("higher: %v", why)
 	}
 }
+
+func TestAutopilotConfig(t *testing.T) {
+	c, file := pauseConfig(t, `,"autopilot":{"mode":"adapt","min_bits":30}`)
+	if got := c.Public().Autopilot; got != (gate.Autopilot{Mode: "adapt", MinBits: 30, MaxBits: 40, MaxHours: 6}) {
+		t.Fatalf("public: %+v", got)
+	}
+	if c.GateSettings().Autopilot != c.Autopilot {
+		t.Fatal("gate settings")
+	}
+	if _, err := load(t, `{`+base+`,"lightning":{"backend":"fake"},"autopilot":{"mode":"open"}}`); err == nil {
+		t.Fatal("bad mode accepted")
+	}
+	pause := gate.Autopilot{Mode: "pause"}
+	n, err := c.Apply(Changes{Autopilot: &pause})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteOverrides(OverridesPath(file), n); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := Load(file); err != nil || loaded.Autopilot != pause {
+		t.Fatalf("reload: %+v %v", loaded, err)
+	}
+}
+
+// An overrides file without the field keeps the autopilot from config.json.
+func TestOldOverridesKeepAutopilot(t *testing.T) {
+	c, file := pauseConfig(t, `,"autopilot":{"mode":"pause"}`)
+	old := `{"price_sats":5,"prices":[],"protect":["/x"],"pow_seconds_per_sat":5,"challenges_per_minute":30,"bot_policies":{},"paused":false}`
+	if err := os.WriteFile(OverridesPath(file), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := ReadSnapshotFile(OverridesPath(file), c); err != nil || n.Autopilot.Mode != "pause" {
+		t.Fatalf("old overrides: %v %v", n, err)
+	}
+}
+
+func TestAutopilotWeakening(t *testing.T) {
+	cur, _ := pauseConfig(t, `,"autopilot":{"mode":"adapt"}`)
+	cases := map[string]gate.Autopilot{
+		"to keep":     {Mode: "keep"},
+		"lower min":   {Mode: "adapt", MinBits: 30},
+		"lower max":   {Mode: "adapt", MaxBits: 38},
+		"shorter cap": {Mode: "adapt", MaxHours: 2},
+	}
+	for name, a := range cases {
+		n, err := cur.Apply(Changes{Autopilot: &a})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(WeakensProtection(cur, n)) == 0 {
+			t.Errorf("%s does not weaken", name)
+		}
+	}
+	for _, a := range []gate.Autopilot{{Mode: "pause"}, {Mode: "adapt", MinBits: 34, MaxHours: 12}} {
+		n, _ := cur.Apply(Changes{Autopilot: &a})
+		if why := WeakensProtection(cur, n); len(why) != 0 {
+			t.Errorf("%+v weakens: %v", a, why)
+		}
+	}
+}

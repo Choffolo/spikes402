@@ -63,6 +63,8 @@
     <form id="set-form">
       <label class="pause"><input id="f-pause" type="checkbox"> Pause (slow mode: much harder puzzles for everyone, no new invoices)</label>
       <label>Slow-mode difficulty, in bits (1 to 40) <input id="f-pause-bits" type="number" min="1" max="40"> <small id="f-pause-time"></small></label>
+      <label>If the Drover link is lost <select id="f-ap-mode"><option value="keep">keep the last good config</option><option value="pause">switch to slow mode</option><option value="adapt">slow mode, difficulty follows load</option></select></label>
+      <label>Adapt between <input id="f-ap-min" type="number" min="1" max="40"> and <input id="f-ap-max" type="number" min="1" max="40"> bits, for at most <input id="f-ap-hours" type="number" min="1" max="168"> hours</label>
       <label>Price (sats) <input id="f-price" type="number" min="1" max="1000000"></label>
       <p class="note">Protected paths: same matching as the config file. At least one pattern is required.</p>
       <table id="protect-rules" class="rules">

@@ -105,6 +105,12 @@ var changesSchema = map[string]any{
 			}, "required": []string{"action"}}},
 		"paused":                map[string]any{"type": "boolean", "description": "when true, slow mode: protected paths need a much harder proof-of-work from everyone and no new invoices are created. The AI cannot apply this; use propose_settings_change."},
 		"paused_pow_difficulty": map[string]any{"type": "integer", "minimum": 0, "maximum": 40, "description": "leading zero bits of the puzzle while paused (0 = default 32, about 36 minutes on one CPU core; each +1 doubles it; 40 is about 6 days). The AI cannot apply this; use propose_settings_change."},
+		"autopilot": map[string]any{"type": "object", "description": "what a wall managed by Drover does on its own while the Drover link is lost: mode keep (default, last good signed config), pause (slow mode) or adapt (slow mode, difficulty follows load between min_bits and max_bits, back to min_bits after max_hours). The AI cannot apply this; use propose_settings_change.", "properties": map[string]any{
+			"mode":      map[string]any{"type": "string", "enum": []string{"keep", "pause", "adapt"}},
+			"min_bits":  map[string]any{"type": "integer", "minimum": 1, "maximum": 40},
+			"max_bits":  map[string]any{"type": "integer", "minimum": 1, "maximum": 40},
+			"max_hours": map[string]any{"type": "integer", "minimum": 1, "maximum": 168},
+		}, "additionalProperties": false},
 	},
 	"additionalProperties": false,
 }
