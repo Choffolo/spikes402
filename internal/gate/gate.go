@@ -138,14 +138,15 @@ const ClassHeader = "Spikes402-Class"
 
 // Gate is the pay-or-PoW http.Handler.
 type Gate struct {
-	opt     Options
-	sign    signer
-	spent   *spentSet
-	limiter *rateLimiter
-	pending *pendingOffers
-	node    *nodeGuard
-	now     func() time.Time // replaceable in tests
-	live    atomic.Pointer[Settings]
+	opt        Options
+	challenges atomic.Uint64 // 402 offers handed out, for the autopilot
+	sign       signer
+	spent      *spentSet
+	limiter    *rateLimiter
+	pending    *pendingOffers
+	node       *nodeGuard
+	now        func() time.Time // replaceable in tests
+	live       atomic.Pointer[Settings]
 
 	// argon limits memory used by concurrent Argon2id checks.
 	argon *argonBudget
@@ -788,6 +789,7 @@ func (g *Gate) challenge(w http.ResponseWriter, r *http.Request, set *Settings, 
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
+	g.challenges.Add(1)
 	if g.surge != nil && set.Surge.Active() {
 		g.surge.hit(g.groupOf(r.URL.Path, set), now, g.underPressure())
 	}

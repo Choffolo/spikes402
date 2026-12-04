@@ -71,6 +71,51 @@ Upgrade the walls before you send `paused_pow_difficulty`. A wall older
 than this field cannot verify the signature of a config that carries it
 and keeps its last good config (it fails closed, nothing is applied).
 
+## Autopilot when the link is lost
+
+A wall keeps working on its own when it cannot reach Drover. The admin
+chooses how, with `settings.autopilot` in a signed config, or locally
+with `autopilot` in the config file or the dashboard:
+
+```json
+"autopilot": {"mode": "adapt", "min_bits": 32, "max_bits": 40, "max_hours": 6}
+```
+
+- **Lost** means three failed pulls in a row (about three minutes with
+  the default `pull_interval`), or an expired last good config. One
+  failure is not enough.
+- **`keep`** (default): nothing new. The last good config stays in force;
+  once it expires, prudent mode tightens the invoice and challenge caps,
+  as before.
+- **`pause`**: switch to slow mode at `paused_pow_difficulty`, until Drover
+  is back or a local admin unpauses.
+- **`adapt`**: slow mode, starting at `min_bits` (never below a pause
+  already in force). Once a minute the wall compares its 402s per minute
+  with the normal rate (the average of the 30 minutes before the link was
+  lost): above twice the normal rate, one bit harder (at most `max_bits`);
+  below it, one bit easier (at least `min_bits`); in between, no change.
+  After `max_hours` it goes back to `min_bits` and stops adapting. It
+  never leaves slow mode on its own.
+- **Back** means a valid, unexpired signed config was accepted. The
+  autopilot's changes are undone first, then that config is applied, so
+  signed values win.
+- **Local and Drover.** While the link is up, the signed config is
+  applied about once a minute and wins. While it is down, a failed pull
+  does not re-apply the last good config, so a local dashboard change
+  (including the autopilot mode) stays until Drover is back. Setting the
+  mode to `keep` locally undoes the autopilot at once.
+- **Safety.** The autopilot never opens a path, never creates more
+  invoices, never calls out, and never signs anything. Only a human admin
+  can change it (the AI may propose); switching to `keep` or lowering
+  `min_bits`, `max_bits` or `max_hours` counts as weakening protection.
+  Prudent mode is unchanged and still applies on top: its caps protect
+  the node. Redemption still fails closed when the shared spent-token
+  store is unreachable.
+
+Upgrade the walls before you send `settings.autopilot`: like
+`paused_pow_difficulty`, an older wall cannot verify a config that
+carries it and keeps its last good config.
+
 ## Shared spent-token store
 
 When the pull client is on, `POST /v1/spent` is the authoritative

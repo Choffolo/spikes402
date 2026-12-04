@@ -37,7 +37,8 @@ type overrideFile struct {
 	Paused              bool                   `json:"paused"`
 	// PausedPoWDifficulty is absent in files written before it existed; then
 	// the value from config.json stays.
-	PausedPoWDifficulty *int `json:"paused_pow_difficulty,omitempty"`
+	PausedPoWDifficulty *int            `json:"paused_pow_difficulty,omitempty"`
+	Autopilot           *gate.Autopilot `json:"autopilot,omitempty"` // absent in older files, like the line above
 }
 
 func (o overrideFile) changes() Changes {
@@ -52,6 +53,7 @@ func (o overrideFile) changes() Changes {
 	price := o.PriceSats
 	return Changes{
 		PausedPoWDifficulty: o.PausedPoWDifficulty,
+		Autopilot:           o.Autopilot,
 		PriceSats:           &price,
 		Prices:              &prices,
 		Protect:             &protect,
@@ -67,9 +69,10 @@ func snapshot(c *Config) overrideFile {
 	if policies == nil {
 		policies = map[string]gate.Policy{}
 	}
-	pausedBits := c.PausedPoWDifficulty
+	pausedBits, autopilot := c.PausedPoWDifficulty, c.Autopilot
 	return overrideFile{
 		PausedPoWDifficulty: &pausedBits,
+		Autopilot:           &autopilot,
 		PriceSats:           c.PriceSats,
 		Prices:              append([]gate.PriceRule(nil), c.Prices...),
 		Protect:             append([]string(nil), c.Protect...),
@@ -151,6 +154,9 @@ func changedOverrideFields(base, n *Config) []string {
 	}
 	if base.PausedPoWDifficulty != n.PausedPoWDifficulty {
 		fields = append(fields, "paused_pow_difficulty")
+	}
+	if base.Autopilot != n.Autopilot {
+		fields = append(fields, "autopilot")
 	}
 	return fields
 }

@@ -1,6 +1,34 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## Unreleased
+
+- **Behaviour change:** `paused` no longer serves protected paths free.
+  It is now slow mode: the proof-of-work gets much harder for everyone
+  (`paused_pow_difficulty`, default 32 bits, up to 40), no invoices are
+  created, the puzzle does not start by itself, it stays valid for 24
+  hours, and the 402 page says why. The difficulty can be set in the
+  config file, the dashboard, or a signed Drover config
+  (`settings.paused_pow_difficulty`; upgrade the walls first, see
+  `docs/drover-pull.md`). Prudent mode keeps a pause in force.
+- Autopilot for walls managed by Drover: what the wall does on its own
+  when the link to Drover is lost (three failed pulls in a row, or an
+  expired config). `autopilot.mode` is `keep` (default: the last good
+  config, as before), `pause` (slow mode) or `adapt` (slow mode, the
+  difficulty follows load between `min_bits` and `max_bits`, 32 to 40 by
+  default, back to `min_bits` after `max_hours`, 6 by default). Set in the
+  config file, the dashboard, or a signed Drover config
+  (`settings.autopilot`; upgrade the walls first). The autopilot is undone
+  when a valid signed config arrives. A failed pull no longer re-applies
+  the last good config, so a local change made while the link is down
+  stays until Drover is back.
+- The slow-mode 402 page checks a small status endpoint
+  (`GET /.spikes402/wall-status`, cookie-free, cacheable for 15 s) about
+  every 30 s and reloads itself after two answers in a row that say the
+  puzzle got easier.
+
+[Compare with v0.4.0](https://github.com/Choffolo/spikes402/compare/v0.4.0...HEAD)
+
+## 0.4.0
 
 First release that can talk to Drover. The pull client is off until
 `drover.url` is set, so a v0.3.0 installation that leaves it off sees
@@ -16,13 +44,5 @@ no behaviour change.
 - A signed config is applied only if it is meant for this
   `instance_id` and `group_id` (see #99).
 - `drover.url` must be `https`. A plain `http` URL is refused.
-- **Behaviour change:** `paused` no longer serves protected paths free.
-  It is now slow mode: the proof-of-work gets much harder for everyone
-  (`paused_pow_difficulty`, default 32 bits, up to 40), no invoices are
-  created, the puzzle does not start by itself, it stays valid for 24
-  hours, and the 402 page says why. The difficulty can be set in the
-  config file, the dashboard, or a signed Drover config
-  (`settings.paused_pow_difficulty`; upgrade the walls first, see
-  `docs/drover-pull.md`). Prudent mode keeps a pause in force.
 
-[Compare with v0.3.0](https://github.com/Choffolo/spikes402/compare/v0.3.0...HEAD)
+[Compare with v0.3.0](https://github.com/Choffolo/spikes402/compare/v0.3.0...v0.4.0)

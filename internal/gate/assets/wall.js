@@ -51,4 +51,19 @@ function start(){
 }
 go.addEventListener("click",function(){if(running)stop();else start()});
 if(box.getAttribute("data-autostart")==="1"&&!reduce())start();
+// Slow mode: about every 30 s, ask whether the puzzle got easier (pause
+// ended, or fewer bits). Two easier answers in a row reload the page for
+// the normal puzzle. One small, cookie-free, cacheable request; none while
+// the tab is hidden; an error or a 429 counts as "not easier".
+var slowBits=+box.getAttribute("data-slow-bits"),statusURL=box.getAttribute("data-status"),easier=0;
+function poll(){
+  setTimeout(function(){
+    if(document.hidden)return poll();
+    fetch(statusURL,{credentials:"omit"}).then(function(r){return r.ok?r.json():null}).then(function(s){
+      easier=(s&&(!s.paused||s.paused_difficulty<slowBits))?easier+1:0;
+      if(easier>=2){stop();location.reload()}else poll();
+    }).catch(function(){easier=0;poll()});
+  },25000+Math.random()*10000);
+}
+if(slowBits>0&&statusURL&&typeof fetch==="function")poll();
 })();

@@ -21,6 +21,11 @@ func WeakensProtection(cur, next *Config) []string {
 	if cur.PausedDifficulty() > next.PausedDifficulty() {
 		why = append(why, fmt.Sprintf("paused_pow_difficulty would fall from %d to %d", cur.PausedDifficulty(), next.PausedDifficulty()))
 	}
+	if a, b := cur.Autopilot.Effective(), next.Autopilot.Effective(); a.Mode != gate.AutopilotKeep && b.Mode == gate.AutopilotKeep {
+		why = append(why, "autopilot would stop protecting on its own when the Drover link is lost")
+	} else if b.MinBits < a.MinBits || b.MaxBits < a.MaxBits || b.MaxHours < a.MaxHours {
+		why = append(why, "autopilot limits would be lowered")
+	}
 	if next.PriceSats < cur.PriceSats {
 		why = append(why, fmt.Sprintf("price_sats would fall from %d to %d", cur.PriceSats, next.PriceSats))
 	}

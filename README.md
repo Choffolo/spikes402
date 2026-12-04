@@ -151,6 +151,7 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `public_siege` | Serve a delayed, anonymised [public siege view](#public-siege-view-optional-off-by-default) at `/.spikes402/siege` and link it from the 402 page | `false` |
 | `paused` | Slow mode: protected paths stay protected, but the proof-of-work gets much harder for everyone and no new invoices are created. See [Pause](#pause-slow-mode) (dashboard toggle, signed Drover config; also honoured in the file / overrides) | `false` |
 | `paused_pow_difficulty` | Difficulty floor in bits while `paused`, 1 to 40, the same for everyone (`0` = default). Also set from the dashboard, or by a signed Drover config (`settings.paused_pow_difficulty`). Argon2id puzzles are capped at their own maximum (24). See [Pause](#pause-slow-mode) for the time of each level | `32` (about 36 minutes on one CPU core with sha256d) |
+| `autopilot` | Walls managed by Drover: what to do on their own while the Drover link is lost. `{"mode": "keep"|"pause"|"adapt", "min_bits", "max_bits", "max_hours"}`. See [Autopilot](docs/drover-pull.md#autopilot-when-the-link-is-lost). Also set from the dashboard or a signed Drover config | `keep` (adapt: 32 to 40 bits, 6 hours) |
 | `bot_policies` | Optional per-class treatment (see [Policies](#policies-off-by-default-open-for-discussion)) | `{}` = everyone pays the same |
 | `web_bot_auth_trusted_agents` | Domains whose Web Bot Auth key directories you trust, e.g. `["chatgpt.com"]` (subdomains included). Only those signatures make a request `verified-signed`; see [Web Bot Auth](#web-bot-auth) | `[]` = none |
 | `public_hosts` | Your site's host names, e.g. `["example.com", "www.example.com"]`, each with a port if the site is not on the default one (`"example.com:8443"`; IPv6 in brackets, `"[2001:db8::1]:8443"`). Signatures made for any other host are refused, and the login endpoints accept only these names (and the host of `origin`) in `Origin`, which stops DNS rebinding. Signatures and `preserve_host` compare names only. Required with `web_bot_auth_trusted_agents` | `[]` |
@@ -1119,6 +1120,11 @@ admin, never by the proxy itself.
   challenge lasts minutes), or nobody could finish it. An unsolved
   challenge costs the server nothing.
 - The puzzle does not start by itself: the visitor presses the button.
+- The page notices when the puzzle gets easier: about every 30 seconds it
+  reads `GET /.spikes402/wall-status` (a few bytes, no cookies, the same
+  answer for everyone, cacheable for 15 seconds, nothing while the tab is
+  hidden) and reloads after two answers in a row that say the pause ended
+  or the difficulty fell. An error or a 429 counts as "not easier".
 - No invoice is created while paused, so Lightning payments are off and the
   node gets no extra load. An invoice issued before the pause can still be
   paid and redeemed.
@@ -1128,8 +1134,9 @@ admin, never by the proxy itself.
   work and is the same for everyone. The JSON challenge for machines does
   not change shape.
 - Bot policies (free or block) and login routes keep working as before.
-- Per-IP or per-agent escalation, and automatic escalation from traffic,
-  are not part of pause.
+- Per-IP or per-agent escalation is not part of pause. Automatic changes
+  happen only in the Drover [autopilot](docs/drover-pull.md#autopilot-when-the-link-is-lost),
+  while the link to Drover is lost, and only as the admin chose.
 
 **Who sets it.** Both the pause and its difficulty can be set in three
 places, and only a human admin can change them (the AI may propose):
@@ -1187,7 +1194,7 @@ Everything else sits behind the discreet **Settings** link:
 - the few **webmaster settings** that can change while running: `price_sats`,
   `prices` (per-path rules; first match wins), `protect`, `pow_seconds_per_sat`,
   `challenges_per_minute`, `bot_policies` (the four visitor classes as
-  dropdowns), `paused` and `paused_pow_difficulty`. They are validated like the config file, apply
+  dropdowns), `paused`, `paused_pow_difficulty` and `autopilot`. They are validated like the config file, apply
   immediately, and are saved under `state_dir` as `config.overrides.json`.
   `config.json` itself is never rewritten. The change is validated, then
   the overrides file is written atomically (mode `0600`), and only then

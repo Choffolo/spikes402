@@ -21,10 +21,19 @@ type Settings struct {
 	ChallengesPerMinute  *int           `json:"challenges_per_minute,omitempty"`
 	Paused               *bool          `json:"paused,omitempty"`
 	PausedPoWDifficulty  *int           `json:"paused_pow_difficulty,omitempty"`
+	Autopilot            *Autopilot     `json:"autopilot,omitempty"`
 	MaxInvoicesPerMinute *int           `json:"max_invoices_per_minute,omitempty"`
 	MaxPendingInvoices   *int           `json:"max_pending_invoices,omitempty"`
 	LoginInvoiceLimits   *LoginLimits   `json:"login_invoice_limits,omitempty"`
 	SSHGate              *SSHGate       `json:"ssh_gate,omitempty"`
+}
+
+// Autopilot is what the wall does on its own while the link is lost.
+type Autopilot struct {
+	Mode     string `json:"mode,omitempty"`
+	MinBits  int    `json:"min_bits,omitempty"`
+	MaxBits  int    `json:"max_bits,omitempty"`
+	MaxHours int    `json:"max_hours,omitempty"`
 }
 
 // LoginLimits are login and SSH invoice caps.

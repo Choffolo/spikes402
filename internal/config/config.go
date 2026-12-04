@@ -86,6 +86,10 @@ type Config struct {
 	// also set by a signed Drover config). 0 means 32 (about 36 minutes on
 	// one CPU core with sha256d). It is capped at the algorithm's maximum.
 	PausedPoWDifficulty int `json:"paused_pow_difficulty,omitempty"`
+	// Autopilot is what a wall managed by Drover does on its own while the
+	// link to Drover is lost: "keep" (default), "pause" or "adapt" (dashboard
+	// setting; also set by a signed Drover config).
+	Autopilot gate.Autopilot `json:"autopilot,omitzero"`
 
 	// PublicStats exposes GET /.spikes402/stats with aggregate counters
 	// (unlocks and sats received). Off by default.
@@ -335,6 +339,9 @@ func (c *Config) complete() error {
 	}
 	if c.PowSecondsPerSat < MinPowSecondsPerSat && !c.UnsafeAllowDangerousConfig {
 		return fmt.Errorf(`"pow_seconds_per_sat" must be at least %g (one CPU-core second per sat) so proof-of-work cannot be switched off; set "unsafe_allow_dangerous_config": true if you really mean a lower value`, MinPowSecondsPerSat)
+	}
+	if err := c.Autopilot.Validate(); err != nil {
+		return err
 	}
 	if c.PausedPoWDifficulty < 0 || c.PausedPoWDifficulty > pow.MaxDifficulty {
 		return fmt.Errorf(`"paused_pow_difficulty" must be between 1 and %d (0 = default %d)`, pow.MaxDifficulty, gate.DefaultPausedPoWDifficulty)
@@ -753,11 +760,12 @@ type Changes struct {
 	BotPolicies         *map[string]gate.Policy `json:"bot_policies,omitempty"`
 	Paused              *bool                   `json:"paused,omitempty"`
 	PausedPoWDifficulty *int                    `json:"paused_pow_difficulty,omitempty"`
+	Autopilot           *gate.Autopilot         `json:"autopilot,omitempty"`
 }
 
 // Empty reports whether ch changes nothing.
 func (ch Changes) Empty() bool {
-	return ch.PriceSats == nil && ch.Prices == nil && ch.Protect == nil && ch.PowSecondsPerSat == nil && ch.ChallengesPerMinute == nil && ch.BotPolicies == nil && ch.Paused == nil && ch.PausedPoWDifficulty == nil
+	return ch.PriceSats == nil && ch.Prices == nil && ch.Protect == nil && ch.PowSecondsPerSat == nil && ch.ChallengesPerMinute == nil && ch.BotPolicies == nil && ch.Paused == nil && ch.PausedPoWDifficulty == nil && ch.Autopilot == nil
 }
 
 // Apply returns a validated copy of c with the changes; c is untouched.
@@ -784,6 +792,9 @@ func (c *Config) Apply(ch Changes) (*Config, error) {
 	}
 	if ch.PausedPoWDifficulty != nil {
 		n.PausedPoWDifficulty = *ch.PausedPoWDifficulty
+	}
+	if ch.Autopilot != nil {
+		n.Autopilot = *ch.Autopilot
 	}
 	if ch.PowSecondsPerSat != nil {
 		if v := *ch.PowSecondsPerSat; !(v > 0 && v <= 3600) || math.IsNaN(v) {
@@ -821,6 +832,7 @@ type Public struct {
 	Surge                gate.SurgeConfig       `json:"surge"`
 	Paused               bool                   `json:"paused"`
 	PausedPoWDifficulty  int                    `json:"paused_pow_difficulty"` // in force when paused (the default if unset)
+	Autopilot            gate.Autopilot         `json:"autopilot"`             // with defaults filled in
 	WallMode             string                 `json:"wall_mode,omitempty"`
 	PowAlgorithm         string                 `json:"pow_algorithm"`
 	PowSecondsPerSat     float64                `json:"pow_seconds_per_sat"`
@@ -845,13 +857,13 @@ type Public struct {
 // Public returns the configuration without secrets.
 func (c *Config) Public() Public {
 	p := Public{
-		Origin: c.Origin, Protect: append([]string(nil), c.Protect...), PriceSats: c.PriceSats, Prices: c.Prices, Surge: c.Surge, Paused: c.Paused, PausedPoWDifficulty: c.PausedDifficulty(), WallMode: c.WallMode, PowAlgorithm: c.PowAlgorithm,
+		Origin: c.Origin, Protect: append([]string(nil), c.Protect...), PriceSats: c.PriceSats, Prices: c.Prices, Surge: c.Surge, Paused: c.Paused, PausedPoWDifficulty: c.PausedDifficulty(), Autopilot: c.Autopilot.Effective(), WallMode: c.WallMode, PowAlgorithm: c.PowAlgorithm,
 		PowSecondsPerSat: c.PowSecondsPerSat, PowDifficulty: c.PowDifficulty, Argon2MemoryMiB: c.Argon2MemoryMiB,
 		CurrentPoW: c.PoW(c.PriceSats), ChallengeTTLSeconds: c.ChallengeTTLSeconds, PassTTLSeconds: int(c.PassTTL() / time.Second), ChallengesPerMinute: c.ChallengesPerMinute,
 		MaxInvoicesPerMinute: c.MaxInvoicesPerMinute, MaxPendingInvoices: c.MaxPendingInvoices,
 		IdentifyBots: c.IdentifyBotsOn(), BotPolicies: c.BotPolicies, LightningBackend: c.Lightning.Backend,
 		AICanApply: c.Admin.AICanApply, VisitorIPs: c.Admin.VisitorIPs, WithdrawEnabled: c.Withdraw.Enabled,
-		Editable: []string{"price_sats", "prices", "protect", "pow_seconds_per_sat", "challenges_per_minute", "bot_policies", "paused", "paused_pow_difficulty"},
+		Editable: []string{"price_sats", "prices", "protect", "pow_seconds_per_sat", "challenges_per_minute", "bot_policies", "paused", "paused_pow_difficulty", "autopilot"},
 	}
 	if p.BotPolicies == nil {
 		p.BotPolicies = map[string]gate.Policy{}
@@ -878,7 +890,7 @@ func (c *Config) PausedDifficulty() int {
 func (c *Config) GateSettings() gate.Settings {
 	return gate.Settings{
 		PriceSats: c.PriceSats, Prices: append([]gate.PriceRule(nil), c.Prices...),
-		Protect: append([]string(nil), c.Protect...), Paused: c.Paused, PausedPoWDifficulty: c.PausedPoWDifficulty,
+		Protect: append([]string(nil), c.Protect...), Paused: c.Paused, PausedPoWDifficulty: c.PausedPoWDifficulty, Autopilot: c.Autopilot,
 		PoW: c.PoW, Policies: c.BotPolicies, ChallengesPerMinute: c.ChallengesPerMinute,
 		Surge: c.Surge,
 	}
