@@ -92,7 +92,8 @@ with `autopilot` in the config file or the dashboard:
 - **`adapt`**: slow mode, starting at `min_bits` (never below a pause
   already in force). Once a minute the wall compares its 402s per minute
   with the normal rate (the average of the 30 minutes before the link was
-  lost): above twice the normal rate, one bit harder (at most `max_bits`);
+  lost, at least 10 requests per minute): above twice the normal rate,
+  one bit harder (at most `max_bits`);
   below it, one bit easier (at least `min_bits`); in between, no change.
   After `max_hours` it goes back to `min_bits` and stops adapting. It
   never leaves slow mode on its own.

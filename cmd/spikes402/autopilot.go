@@ -12,7 +12,10 @@ const lostAfter = 3
 
 // baselineMinutes is how much load history (one sample a minute, taken
 // while the link is up) sets the normal 402 rate for the adapt mode.
+// minBaseline is the floor of that rate (requests per minute): a quiet
+// site must not treat a handful of visitors as a spike.
 const baselineMinutes = 30
+const minBaseline = 10
 
 // autopilot keeps a wall working on its own while the Drover link is lost,
 // as the admin chose (gate.Settings.Autopilot). It never opens anything,
@@ -119,16 +122,17 @@ func (a *autopilot) tick(now time.Time) {
 	}
 }
 
-// baseline is the normal 402s per minute, at least 1.
+// baseline is the normal 402s per minute, at least minBaseline.
 func (a *autopilot) baseline() uint64 {
 	var sum uint64
 	for _, r := range a.history {
 		sum += r
 	}
-	if len(a.history) == 0 || sum < uint64(len(a.history)) {
-		return 1
+	var avg uint64
+	if n := len(a.history); n > 0 {
+		avg = sum / uint64(n)
 	}
-	return sum / uint64(len(a.history))
+	return max(avg, minBaseline)
 }
 
 func (a *autopilot) update(s gate.Settings) {

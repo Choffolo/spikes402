@@ -124,9 +124,12 @@ func TestAutopilotAdapt(t *testing.T) {
 	g := apGate(t, gate.Autopilot{Mode: gate.AutopilotAdapt, MinBits: 32, MaxBits: 34, MaxHours: 6})
 	a, t0, last := newAutopilot(g), time.Now(), signed(1, false)
 	st := handlePull(g, a, t0, last, nil, "")
-	for i := 0; i < 5; i++ { // baseline: 2 per minute while the link is up
+	for i := 0; i < 5; i++ { // observed baseline: 2/min, floored to 10
 		hits(g, 2)
 		a.tick(t0)
+	}
+	if a.baseline() != minBaseline {
+		t.Fatalf("floor: baseline %d, want %d", a.baseline(), minBaseline)
 	}
 	for i := 0; i < 3; i++ {
 		st = handlePull(g, a, t0, unreachable(last, false), errDown, st)
@@ -135,14 +138,19 @@ func TestAutopilotAdapt(t *testing.T) {
 	if !g.Settings().Paused || bits() != 32 {
 		t.Fatalf("lost: paused=%v bits=%d", g.Settings().Paused, bits())
 	}
+	hits(g, 15) // above the floor, below 2x: hold
+	a.tick(t0.Add(time.Minute))
+	if bits() != 32 {
+		t.Fatalf("below 2x the floor: %d", bits())
+	}
 	for want := 33; want <= 35; want++ { // spikes: up one bit a minute, never above max
-		hits(g, 10)
+		hits(g, 25)
 		a.tick(t0.Add(time.Minute))
 		if bits() != min(want, 34) {
 			t.Fatalf("spike: %d bits, want %d", bits(), min(want, 34))
 		}
 	}
-	hits(g, 3) // between 1x and 2x the baseline: hold
+	hits(g, 15) // between 1x and 2x the floor: hold
 	a.tick(t0.Add(2 * time.Minute))
 	if bits() != 34 {
 		t.Fatalf("hold: %d", bits())

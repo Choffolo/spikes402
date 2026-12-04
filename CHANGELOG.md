@@ -15,7 +15,8 @@
   expired config). `autopilot.mode` is `keep` (default: the last good
   config, as before), `pause` (slow mode) or `adapt` (slow mode, the
   difficulty follows load between `min_bits` and `max_bits`, 32 to 40 by
-  default, back to `min_bits` after `max_hours`, 6 by default). Set in the
+  default, back to `min_bits` after `max_hours`, 6 by default; the load
+  baseline is at least 10 requests per minute). Set in the
   config file, the dashboard, or a signed Drover config
   (`settings.autopilot`; upgrade the walls first). The autopilot is undone
   when a valid signed config arrives. A failed pull no longer re-applies
