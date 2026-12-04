@@ -364,8 +364,8 @@ func (s *Server) putSettings(_ http.ResponseWriter, r *http.Request, role Role) 
 	if err := decode(r, &ch); err != nil {
 		return nil, err
 	}
-	if ch.Paused != nil && role != RoleAdmin {
-		return nil, fail(http.StatusForbidden, "only the human admin can toggle pause; the AI may propose it")
+	if (ch.Paused != nil || ch.PausedPoWDifficulty != nil) && role != RoleAdmin {
+		return nil, fail(http.StatusForbidden, "only the human admin can change pause or its difficulty; the AI may propose it")
 	}
 	return s.apply(ch, role)
 }

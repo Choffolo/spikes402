@@ -16,7 +16,8 @@ type Settings struct {
 	PriceSats           int64
 	Prices              []PriceRule // first match wins; empty means use PriceSats only
 	Protect             []string    // path patterns that require payment
-	Paused              bool        // protected paths are free; no invoices
+	Paused              bool        // slow mode: much harder proof-of-work for everyone; no invoices
+	PausedPoWDifficulty int         // bits while Paused, 0 to pow.MaxDifficulty; 0 means DefaultPausedPoWDifficulty
 	PoW                 func(priceSats int64) pow.Params
 	Policies            map[string]Policy
 	ChallengesPerMinute int
@@ -29,7 +30,7 @@ func (g *Gate) Settings() Settings { return *g.live.Load() }
 // UpdateSettings replaces the live settings. Validate user input with the
 // config package first; this only rejects values that would break the gate.
 func (g *Gate) UpdateSettings(s Settings) error {
-	if s.PriceSats < 1 || s.PoW == nil || s.ChallengesPerMinute < 1 || len(s.Protect) < 1 {
+	if s.PriceSats < 1 || s.PoW == nil || s.ChallengesPerMinute < 1 || len(s.Protect) < 1 || s.PausedPoWDifficulty < 0 || s.PausedPoWDifficulty > pow.MaxDifficulty {
 		return errors.New("gate: invalid settings")
 	}
 	for _, p := range s.Policies {

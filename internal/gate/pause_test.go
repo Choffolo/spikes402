@@ -78,11 +78,15 @@ func TestPauseNeverLowersDifficulty(t *testing.T) {
 }
 
 func TestPausedParamsCapsAtAlgorithmMax(t *testing.T) {
-	g := New(newFixture(t).gate.opt)
-	if p := g.pausedParams(pow.Params{Algorithm: pow.SHA256d, Difficulty: 20}); p.Difficulty != DefaultPausedPoWDifficulty {
+	set := &Settings{}
+	if p := pausedParams(set, pow.Params{Algorithm: pow.SHA256d, Difficulty: 20}); p.Difficulty != DefaultPausedPoWDifficulty {
 		t.Fatalf("sha256d default: %d", p.Difficulty)
 	}
-	a := g.pausedParams(pow.Params{Algorithm: pow.Argon2id, Difficulty: 10, MemoryMiB: 16})
+	set.PausedPoWDifficulty = pow.MaxDifficulty
+	if p := pausedParams(set, pow.Params{Algorithm: pow.SHA256d, Difficulty: 20}); p.Difficulty != pow.MaxDifficulty {
+		t.Fatalf("sha256d max: %d", p.Difficulty)
+	}
+	a := pausedParams(set, pow.Params{Algorithm: pow.Argon2id, Difficulty: 10, MemoryMiB: 16})
 	if a.Difficulty != pow.MaxArgonDifficulty || a.MemoryMiB != 16 || a.Validate() != nil {
 		t.Fatalf("argon2id: %+v", a)
 	}
@@ -144,19 +148,68 @@ func TestPendingKeyIncludesPause(t *testing.T) {
 // The page tells visitors why it is slow, only while paused.
 func TestPausedPageExplainsTheDelay(t *testing.T) {
 	f := pausedFixture(t)
-	const notice = "This page is slow to open right now."
+	const notice = "This page takes more energy to open right now."
 	if rec := f.get("/premium/a", "", "text/html"); strings.Contains(rec.Body.String(), notice) {
 		t.Fatal("notice shown while not paused")
 	}
 	f.setPaused(t, true)
 	rec := f.get("/premium/a", "", "text/html")
 	body := rec.Body.String()
-	if rec.Code != http.StatusPaymentRequired || !strings.Contains(body, notice) || !strings.Contains(body, "take longer for everyone") ||
+	if rec.Code != http.StatusPaymentRequired || !strings.Contains(body, notice) || !strings.Contains(body, "access costs computing work, not permission") ||
 		!strings.Contains(body, "Lightning payments are unavailable right now.") {
 		t.Fatalf("paused page: %d %q", rec.Code, body)
 	}
 	// Machine clients get the same JSON shape; the notice is for people.
-	if j := f.get("/premium/a", "", ""); strings.Contains(j.Body.String(), "slow to open") || strings.Contains(j.Body.String(), `"slow"`) {
+	if j := f.get("/premium/a", "", ""); strings.Contains(j.Body.String(), "more energy") || strings.Contains(j.Body.String(), `"slow"`) {
 		t.Fatalf("notice leaked into JSON: %q", j.Body.String())
+	}
+}
+
+// In pause the puzzle never starts by itself: the visitor presses the button.
+func TestPausedDoesNotAutostart(t *testing.T) {
+	f := pausedFixture(t)
+	f.gate.opt.WallMode = WallModePowFirst
+	if body := f.get("/premium/a", "", "text/html").Body.String(); !strings.Contains(body, `data-autostart="1"`) {
+		t.Fatal("setup: pow_first should autostart when not paused")
+	}
+	f.setPaused(t, true)
+	body := f.get("/premium/a", "", "text/html").Body.String()
+	if strings.Contains(body, `data-autostart="1"`) || !strings.Contains(body, `id="pow-go"`) {
+		t.Fatalf("paused page autostarts or has no button: %q", body)
+	}
+}
+
+// The difficulty can be changed while running, up to the maximum, and the
+// puzzle outlives the normal challenge lifetime or nobody could finish it.
+func TestPausedDifficultyIsLiveAndPuzzleLivesLonger(t *testing.T) {
+	f := pausedFixture(t)
+	normal := f.challenge(t, "/premium/a")
+	if got := normal.ExpiresAt.Sub(f.now); got > time.Minute {
+		t.Fatalf("normal puzzle lives %v", got)
+	}
+	s := f.gate.Settings()
+	s.Paused = true
+	for _, bits := range []int{14, pow.MaxDifficulty} {
+		s.PausedPoWDifficulty = bits
+		if err := f.gate.UpdateSettings(s); err != nil {
+			t.Fatal(err)
+		}
+		b := f.challenge(t, "/premium/a")
+		if b.PoW.Difficulty != bits || b.L402 != nil || b.ExpiresAt.Sub(f.now) < 23*time.Hour {
+			t.Fatalf("%d bits: difficulty %d, invoice %v, lives %v", bits, b.PoW.Difficulty, b.L402, b.ExpiresAt.Sub(f.now))
+		}
+	}
+	s.PausedPoWDifficulty = 0 // default
+	if err := f.gate.UpdateSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	if b := f.challenge(t, "/premium/a"); b.PoW.Difficulty != DefaultPausedPoWDifficulty {
+		t.Fatalf("default: %d", b.PoW.Difficulty)
+	}
+	for _, bad := range []int{-1, pow.MaxDifficulty + 1} {
+		s.PausedPoWDifficulty = bad
+		if f.gate.UpdateSettings(s) == nil {
+			t.Fatalf("%d accepted", bad)
+		}
 	}
 }

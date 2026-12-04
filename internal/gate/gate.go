@@ -34,8 +34,9 @@ type Options struct {
 	Paused    bool                             // slow mode: proof-of-work only, at PausedPoWDifficulty, for everyone
 	PoW       func(priceSats int64) pow.Params // the puzzle for a price
 	// PausedPoWDifficulty is the difficulty (leading zero bits) every puzzle
-	// has at least while Paused. 0 means DefaultPausedPoWDifficulty. It is
-	// capped at the algorithm's maximum.
+	// has at least while Paused, 0 to MaxDifficulty. 0 means
+	// DefaultPausedPoWDifficulty. It is capped at the algorithm's maximum.
+	// Settings.PausedPoWDifficulty changes it while the gate runs.
 	PausedPoWDifficulty int
 	ChallengeTTL        time.Duration // how long a 402 challenge stays valid
 	PassTTL             time.Duration // how long a post-unlock pass lasts; 0 means no pass; cap MaxPassTTL
@@ -188,10 +189,7 @@ func New(opt Options) *Gate {
 		opt.ChallengeTTL <= 0 || opt.PassTTL < 0 || opt.PassTTL > MaxPassTTL || opt.PoW == nil || opt.ChallengesPerMinute < 1 || opt.MaxPendingInvoices < 1 || opt.MaxInvoicesPerMinute < 1 {
 		panic("gate: invalid options")
 	}
-	if opt.PausedPoWDifficulty == 0 {
-		opt.PausedPoWDifficulty = DefaultPausedPoWDifficulty
-	}
-	if opt.PausedPoWDifficulty < 1 || opt.PausedPoWDifficulty > pow.MaxDifficulty {
+	if opt.PausedPoWDifficulty < 0 || opt.PausedPoWDifficulty > pow.MaxDifficulty {
 		panic("gate: invalid paused proof-of-work difficulty")
 	}
 	spent := newSpentSet()
@@ -269,7 +267,7 @@ func New(opt Options) *Gate {
 		PriceSats: opt.PriceSats, Prices: append([]PriceRule(nil), opt.Prices...),
 		Protect: append([]string(nil), opt.Protect...), Paused: opt.Paused,
 		PoW: opt.PoW, Policies: opt.Policies, ChallengesPerMinute: opt.ChallengesPerMinute,
-		Surge: cloneSurge(opt.Surge),
+		Surge: cloneSurge(opt.Surge), PausedPoWDifficulty: opt.PausedPoWDifficulty,
 	})
 	return g
 }
@@ -383,19 +381,28 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // DefaultPausedPoWDifficulty is the puzzle difficulty while paused when
-// the operator sets none: 2^34 sha256d attempts, about 2.4 hours on one
-// reference CPU core.
-const DefaultPausedPoWDifficulty = 34
+// the operator sets none: 2^32 sha256d attempts, about 36 minutes on one
+// reference CPU core (pow.ReferenceHashrate).
+const DefaultPausedPoWDifficulty = 32
+
+// PausedChallengeTTL is how long a puzzle issued while paused stays valid.
+// The normal challenge lifetime is minutes; a slow-mode puzzle can take
+// hours. An unsolved challenge costs the server nothing.
+const PausedChallengeTTL = 24 * time.Hour
 
 // pausedParams is the puzzle while paused: the normal one, made at least
-// PausedPoWDifficulty bits hard (capped at the algorithm's maximum). It
+// the paused difficulty bits hard (capped at the algorithm's maximum). It
 // never makes a puzzle easier.
-func (g *Gate) pausedParams(p pow.Params) pow.Params {
+func pausedParams(set *Settings, p pow.Params) pow.Params {
+	bits := set.PausedPoWDifficulty
+	if bits == 0 {
+		bits = DefaultPausedPoWDifficulty
+	}
 	hi := pow.MaxDifficulty
 	if p.Algorithm == pow.Argon2id {
 		hi = pow.MaxArgonDifficulty
 	}
-	p.Difficulty = max(p.Difficulty, min(g.opt.PausedPoWDifficulty, hi))
+	p.Difficulty = max(p.Difficulty, min(bits, hi))
 	return p
 }
 
@@ -678,7 +685,7 @@ func (g *Gate) check(r *http.Request, auth string, price int64) (claims, error) 
 		// While paused, a puzzle issued before the pause is too easy; it
 		// is refused before any work is checked, and the client gets a new one.
 		if set := g.live.Load(); set.Paused {
-			if want := g.pausedParams(set.PoW(price)); want.Algorithm == p.Algorithm && p.Difficulty < want.Difficulty {
+			if want := pausedParams(set, set.PoW(price)); want.Algorithm == p.Algorithm && p.Difficulty < want.Difficulty {
 				return claims{}, errPausedPuzzle
 			}
 		}
@@ -790,13 +797,14 @@ func (g *Gate) challenge(w http.ResponseWriter, r *http.Request, set *Settings, 
 	o, ok := g.pending.get(key, now, g.opt.ChallengeTTL/2)
 	if !ok || g.spent.has(spentKey("PoW", o.id)) || g.spent.has(spentKey("L402", o.id)) {
 		var err error
-		p := set.PoW(price)
+		p, ttl := set.PoW(price), g.opt.ChallengeTTL
 		if set.Paused {
 			// Slow mode: same hard puzzle for everyone, and no new invoice, so
-			// a flood cannot reach the Lightning node through this path.
-			p, powOnly = g.pausedParams(p), true
+			// a flood cannot reach the Lightning node through this path. The
+			// puzzle outlives the normal challenge, or nobody could finish it.
+			p, ttl, powOnly = pausedParams(set, p), PausedChallengeTTL, true
 		}
-		if o, err = g.newOffer(r, now, key, p, price, powOnly); err != nil {
+		if o, err = g.newOffer(r, now, key, p, price, powOnly, ttl); err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
@@ -810,7 +818,7 @@ func (g *Gate) challenge(w http.ResponseWriter, r *http.Request, set *Settings, 
 }
 
 // newOffer creates a token and, if there is room, an invoice.
-func (g *Gate) newOffer(r *http.Request, now time.Time, key string, p pow.Params, price int64, powOnly bool) (offer, error) {
+func (g *Gate) newOffer(r *http.Request, now time.Time, key string, p pow.Params, price int64, powOnly bool, ttl time.Duration) (offer, error) {
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
 		return offer{}, err
@@ -819,7 +827,7 @@ func (g *Gate) newOffer(r *http.Request, now time.Time, key string, p pow.Params
 		ID:        hex.EncodeToString(id),
 		Resource:  hashResource(resource(r)),
 		PriceSats: price,
-		Expires:   now.Add(g.opt.ChallengeTTL).Unix(),
+		Expires:   now.Add(ttl).Unix(),
 	}
 	c.PowBits = p.Difficulty
 	if p.Algorithm == pow.Argon2id {

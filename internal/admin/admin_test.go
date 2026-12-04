@@ -645,6 +645,22 @@ func TestPausePermissions(t *testing.T) {
 	}
 }
 
+func TestPausedDifficultyPermissions(t *testing.T) {
+	e := newEnv(t, `,"ai_can_apply":true`)
+	if rec, out := e.call("PUT", "/api/settings", aiKey, map[string]any{"paused_pow_difficulty": 20}); rec.Code != 403 {
+		t.Fatalf("AI changed the pause difficulty: %d %v", rec.Code, out)
+	}
+	if rec, out := e.call("PUT", "/api/settings", adminKey, map[string]any{"paused_pow_difficulty": 41}); rec.Code != 400 {
+		t.Fatalf("41 bits accepted: %d %v", rec.Code, out)
+	}
+	if rec, out := e.call("PUT", "/api/settings", adminKey, map[string]any{"paused_pow_difficulty": 40}); rec.Code != 200 || e.gate.Settings().PausedPoWDifficulty != 40 {
+		t.Fatalf("admin 40 bits: %d %v", rec.Code, out)
+	}
+	if rec, out := e.call("PUT", "/api/settings", adminKey, map[string]any{"paused_pow_difficulty": 31}); rec.Code != 200 || e.gate.Settings().PausedPoWDifficulty != 31 {
+		t.Fatalf("admin lowers it: %d %v", rec.Code, out)
+	}
+}
+
 func TestSettingsPersistInOverrides(t *testing.T) {
 	e := newEnv(t, "")
 	before, err := os.ReadFile(e.file)

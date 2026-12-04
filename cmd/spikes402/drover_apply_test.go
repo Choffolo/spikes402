@@ -36,7 +36,20 @@ func TestApplyDroverPauseAndRevert(t *testing.T) {
 	if !g.Settings().Paused {
 		t.Fatal("signed config did not pause")
 	}
-	applyDrover(g, decision(2, false))
+	bits := 40
+	d := decision(2, true)
+	d.Config.Settings.PausedPoWDifficulty = &bits
+	applyDrover(g, d)
+	if g.Settings().PausedPoWDifficulty != 40 {
+		t.Fatalf("signed difficulty not applied: %d", g.Settings().PausedPoWDifficulty)
+	}
+	tooHigh := 41
+	d.Config.Settings.PausedPoWDifficulty = &tooHigh
+	applyDrover(g, d)
+	if g.Settings().PausedPoWDifficulty != 40 {
+		t.Fatalf("out-of-range difficulty applied: %d", g.Settings().PausedPoWDifficulty)
+	}
+	applyDrover(g, decision(3, false))
 	if g.Settings().Paused {
 		t.Fatal("signed config did not revert the pause")
 	}

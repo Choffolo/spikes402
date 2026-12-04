@@ -95,15 +95,15 @@ or solve a math puzzle with your computer&rsquo;s power.</p>
 {{end}}{{with .Excerpt}}<p>{{.}}</p>
 {{end}}</article>
 {{end}}<div class="paywall">
-{{if .Slow}}<p class="slow" role="status"><strong>This page is slow to open right now.</strong>
-A lot of visitors are arriving at once, so the site has switched on extra protection that makes the puzzle take longer for everyone.
-It is not a problem with your device or connection. You can let the puzzle run, or come back a little later when things are back to normal.</p>
+{{if .Slow}}<p class="slow" role="status"><strong>This page takes more energy to open right now.</strong>
+The site is in protected mode: access costs computing work, not permission, and it is the same for everyone. It keeps the site safe.
+Nothing is wrong with your device or connection. Press the button to start, and let it run, or come back later.</p>
 {{end}}<p>This page costs <strong>{{.PriceSats}} {{.SatUnit}}</strong>.</p>
 {{if and .PowFirst .Solve}}
 <h2>Solve the puzzle</h2>
 <p>Your browser searches for a number that unlocks this page: about {{.Attempts}} attempts, using your CPU.
 <noscript>This needs JavaScript.</noscript></p>
-<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}" data-autostart="1">
+<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}"{{if not .Slow}} data-autostart="1"{{end}}>
   <button type="button" id="pow-go">Solve the puzzle</button>
   <div id="pow-panel" hidden>
     <svg id="pow-rings" viewBox="0 0 72 72" aria-hidden="true">

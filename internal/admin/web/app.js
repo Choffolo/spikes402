@@ -171,6 +171,9 @@ const POLICY_ACTIONS = [["pay", "Pay"], ["pow-only", "PoW only"], ["free", "Free
 function fillSettings(s) {
   $("f-price").value = s.price_sats; $("f-sps").value = s.pow_seconds_per_sat; $("f-cpm").value = s.challenges_per_minute;
   $("f-pause").checked = !!s.paused;
+  $("f-pause-bits").value = s.paused_pow_difficulty;
+  $("f-pause-bits").disabled = state.role !== "admin";
+  showPauseTime();
   $("f-pause").disabled = state.role !== "admin";
   fillProtect(s.protect);
   fillPrices(s.prices);
@@ -275,8 +278,17 @@ function readPrices() {
 $("f-price-add").addEventListener("click", () => $("f-prices").append(priceRow("", 1)));
 $("f-protect-add").addEventListener("click", () => $("f-protect").append(protectRow("")));
 
+// Average time of one CPU core at the reference rate (2 million hashes a second).
+function showPauseTime() {
+  const bits = +$("f-pause-bits").value, s = Math.pow(2, bits) / 2e6;
+  const t = s < 120 ? Math.round(s) + " s" : s < 7200 ? Math.round(s / 60) + " min" : s < 172800 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " days";
+  $("f-pause-time").textContent = bits >= 1 && bits <= 40 ? "about " + t + " on one CPU core" : "";
+}
+$("f-pause-bits").addEventListener("input", showPauseTime);
+
 function weakenReasons(cur, ch) {
   const why = [];
+  if (ch.paused_pow_difficulty != null && ch.paused_pow_difficulty < cur.paused_pow_difficulty) why.push("the slow-mode difficulty would fall");
   if (ch.paused === false && cur.paused) why.push("slow mode would end (unpause): proof-of-work gets easier");
   if (ch.price_sats != null && ch.price_sats < cur.price_sats) why.push("the default price would fall");
   if (ch.pow_seconds_per_sat != null && ch.pow_seconds_per_sat < cur.pow_seconds_per_sat) why.push("proof-of-work would get easier");
@@ -305,6 +317,7 @@ $("set-form").addEventListener("submit", async (e) => {
   const cur = state.current, ch = {};
   try {
     if ($("f-pause").checked !== !!cur.paused) ch.paused = $("f-pause").checked;
+    if (+$("f-pause-bits").value !== cur.paused_pow_difficulty) ch.paused_pow_difficulty = +$("f-pause-bits").value;
     if (+$("f-price").value !== cur.price_sats) ch.price_sats = +$("f-price").value;
     const protect = readProtect();
     if (JSON.stringify(protect) !== JSON.stringify(cur.protect || [])) ch.protect = protect;
