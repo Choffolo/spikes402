@@ -512,3 +512,18 @@ func TestSSHGateConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestPausedPoWDifficulty(t *testing.T) {
+	base := `{"origin":"http://o","price_sats":2,"protect":["/x"],"lightning":{"backend":"fake"}`
+	if c, err := load(t, base+`}`); err != nil || c.PausedPoWDifficulty != 0 {
+		t.Fatalf("omitted: %v %v", c, err)
+	}
+	if c, err := load(t, base+`,"paused_pow_difficulty":30}`); err != nil || c.PausedPoWDifficulty != 30 {
+		t.Fatalf("30: %v %v", c, err)
+	}
+	for _, bad := range []string{"-1", "41"} {
+		if _, err := load(t, base+`,"paused_pow_difficulty":`+bad+`}`); err == nil || !strings.Contains(err.Error(), "paused_pow_difficulty") {
+			t.Fatalf("%s accepted: %v", bad, err)
+		}
+	}
+}

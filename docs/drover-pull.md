@@ -49,6 +49,8 @@ certificate is refused.
   serving the last good settings under tight invoice and challenge
   caps, with protection still on (never fail open) and without applying
   `ssh_gate` changes. It does not retry invoices in a loop.
+  A pause (`settings.paused`, slow mode: see the README) in force stays
+  in force in prudent mode; prudent mode never lifts protection.
 - **Local `ssh_gate` confirm-or-revert.** A change starts a timer in
   the brick (default five minutes, or `ssh_gate_revert_after` on the
   signed config). If no one confirms locally, the previous `ssh_gate`
@@ -56,6 +58,18 @@ certificate is refused.
 - **Pinned TLS.** The wall trusts only `ca_cert` and checks the leaf pin on every connection.
 
 The last good signed config is stored in `state_dir/drover-last-good.json`.
+
+## Pause and its difficulty
+
+`settings.paused` turns slow mode on or off (see "Pause" in the README),
+and `settings.paused_pow_difficulty` (1 to 40 bits, default 32 when
+unset) sets how hard the puzzle is while paused. Only an operator can
+change either; an AI actor is refused. Revert the same way (`paused`
+`false`). A pause in force stays in force in prudent mode.
+
+Upgrade the walls before you send `paused_pow_difficulty`. A wall older
+than this field cannot verify the signature of a config that carries it
+and keeps its last good config (it fails closed, nothing is applied).
 
 ## Shared spent-token store
 

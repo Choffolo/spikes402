@@ -232,12 +232,11 @@ func (s *Store) PendingSSH() (*sshPending, bool) {
 	return s.pending, true
 }
 
-// PrudentSettings tightens caps, forces paused off (never fail open),
-// and freezes ssh_gate at the last good value (no ssh_gate changes).
+// PrudentSettings tightens caps and freezes ssh_gate at the last good
+// value (no ssh_gate changes). A pause in force stays in force: slow mode
+// only protects, so a cut link must not lift it.
 func PrudentSettings(last Settings) Settings {
 	out := last
-	off := false
-	out.Paused = &off
 	cpm := PrudentChallengesPerMinute
 	inv := PrudentMaxInvoicesPerMinute
 	pend := PrudentMaxPendingInvoices

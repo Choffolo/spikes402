@@ -184,18 +184,20 @@ func main() {
 	}
 
 	g := gate.New(gate.Options{
-		PriceSats:    cfg.PriceSats,
-		Protect:      cfg.Protect,
-		Prices:       cfg.Prices,
-		Previews:     cfg.Previews,
-		WallMode:     cfg.WallMode,
-		Paused:       cfg.Paused,
-		PoW:          cfg.PoW,
-		ChallengeTTL: cfg.ChallengeTTL(),
-		PassTTL:      cfg.PassTTL(),
-		SecretKey:    secret,
-		Lightning:    backend,
-		Next:         proxy,
+		PriceSats: cfg.PriceSats,
+		Protect:   cfg.Protect,
+		Prices:    cfg.Prices,
+		Previews:  cfg.Previews,
+		WallMode:  cfg.WallMode,
+		Paused:    cfg.Paused,
+		PoW:       cfg.PoW,
+
+		PausedPoWDifficulty: cfg.PausedPoWDifficulty,
+		ChallengeTTL:        cfg.ChallengeTTL(),
+		PassTTL:             cfg.PassTTL(),
+		SecretKey:           secret,
+		Lightning:           backend,
+		Next:                proxy,
 
 		ChallengesPerMinute:  cfg.ChallengesPerMinute,
 		MaxInvoicesPerMinute: cfg.MaxInvoicesPerMinute,
@@ -266,7 +268,7 @@ func main() {
 			cfg.Surge.MaxMultiplier, cfg.Surge.SurgeRatio, cfg.Surge.MinPerMinute, cfg.Surge.Step, cfg.Surge.StepIntervalMinutes)
 	}
 	if cfg.Paused {
-		log.Print("protection is paused: protected paths are served free and no invoices will be created")
+		log.Print("protection is paused (slow mode): puzzles are made much harder for everyone and no new invoices are created")
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

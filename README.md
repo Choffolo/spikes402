@@ -44,7 +44,7 @@ sequenceDiagram
 
 Free paths are forwarded to your website directly, with no challenge.
 Protected-path answers (the 402 itself, and the page after payment, work, a
-pass, a pause, or a free policy) always go out with
+pass, or a free policy) always go out with
 `Cache-Control: private, no-store`, so a shared cache or CDN cannot serve a
 paid page for free. Unprotected paths keep whatever `Cache-Control` your
 website sets.
@@ -149,7 +149,8 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `known_bots` | Replace the built-in list of crawlers: `[{"name", "user_agent", "ip_ranges_url", "reverse_dns": [...]}]` | built-in list |
 | `public_stats` | Serve aggregate counters (unlocks and sats received, no visitor data) at `GET /.spikes402/stats` | `false` |
 | `public_siege` | Serve a delayed, anonymised [public siege view](#public-siege-view-optional-off-by-default) at `/.spikes402/siege` and link it from the 402 page | `false` |
-| `paused` | Serve protected paths free and create no invoices (dashboard toggle; also honoured in the file / overrides) | `false` |
+| `paused` | Slow mode: protected paths stay protected, but the proof-of-work gets much harder for everyone and no new invoices are created. See [Pause](#pause-slow-mode) (dashboard toggle, signed Drover config; also honoured in the file / overrides) | `false` |
+| `paused_pow_difficulty` | Difficulty floor in bits while `paused`, 1 to 40, the same for everyone (`0` = default). Also set from the dashboard, or by a signed Drover config (`settings.paused_pow_difficulty`). Argon2id puzzles are capped at their own maximum (24). See [Pause](#pause-slow-mode) for the time of each level | `32` (about 36 minutes on one CPU core with sha256d) |
 | `bot_policies` | Optional per-class treatment (see [Policies](#policies-off-by-default-open-for-discussion)) | `{}` = everyone pays the same |
 | `web_bot_auth_trusted_agents` | Domains whose Web Bot Auth key directories you trust, e.g. `["chatgpt.com"]` (subdomains included). Only those signatures make a request `verified-signed`; see [Web Bot Auth](#web-bot-auth) | `[]` = none |
 | `public_hosts` | Your site's host names, e.g. `["example.com", "www.example.com"]`, each with a port if the site is not on the default one (`"example.com:8443"`; IPv6 in brackets, `"[2001:db8::1]:8443"`). Signatures made for any other host are refused, and the login endpoints accept only these names (and the host of `origin`) in `Origin`, which stops DNS rebinding. Signatures and `preserve_host` compare names only. Required with `web_bot_auth_trusted_agents` | `[]` |
@@ -1104,6 +1105,62 @@ with proof-of-work), and 1,000,000 used tokens. When the used-token list
 is full, new redemptions are refused ("server busy") rather than risking a
 replay.
 
+## Pause (slow mode)
+
+`paused` is a brake. It does **not** open the site and it does not block
+anyone: protected paths still ask for proof-of-work, but the puzzle gets
+much harder, and the same for everyone. It is switched on and off by an
+admin, never by the proxy itself.
+
+- Every challenge uses at least `paused_pow_difficulty` bits (default 32).
+  A puzzle that is already harder is left as it is. Argon2id puzzles are
+  capped at their own maximum (24 bits).
+- A puzzle issued while paused stays valid for 24 hours (the normal
+  challenge lasts minutes), or nobody could finish it. An unsolved
+  challenge costs the server nothing.
+- The puzzle does not start by itself: the visitor presses the button.
+- No invoice is created while paused, so Lightning payments are off and the
+  node gets no extra load. An invoice issued before the pause can still be
+  paid and redeemed.
+- A proof-of-work token issued before the pause is refused while paused
+  (the visitor is given a new, harder puzzle).
+- The 402 page says, in a short and calm note, that access costs computing
+  work and is the same for everyone. The JSON challenge for machines does
+  not change shape.
+- Bot policies (free or block) and login routes keep working as before.
+- Per-IP or per-agent escalation, and automatic escalation from traffic,
+  are not part of pause.
+
+**Who sets it.** Both the pause and its difficulty can be set in three
+places, and only a human admin can change them (the AI may propose):
+
+- the config file (`paused`, `paused_pow_difficulty`);
+- the dashboard on the installation (a checkbox and a number of bits, with
+  the time it takes shown next to it);
+- a signed [Drover](docs/drover-pull.md) config (`settings.paused`,
+  `settings.paused_pow_difficulty`). Setting `paused` back to `false` the
+  same way ends slow mode at once.
+
+**How long a level takes.** Each extra bit doubles the work. Average time
+for sha256d on one reference CPU core (2 million hashes a second); a
+browser uses up to 8 threads, so a multi-core visitor is faster:
+
+| Bits | One core, on average |
+| ---: | --- |
+| 24 | 8 seconds |
+| 28 | 2 minutes |
+| 30 | 9 minutes |
+| **32 (default)** | **36 minutes** |
+| 34 | 2.4 hours |
+| 36 | 9.5 hours |
+| 38 | 1.6 days |
+| **40 (maximum)** | **6.4 days** |
+
+40 bits is as close to "endless" as the protocol goes for a person with a
+browser. It is not a lock: a machine with GPUs hashes far faster than a
+CPU core, so pause slows everyone down but cannot keep a determined,
+well-equipped client out. Use a bot policy `block` for that.
+
 ## Admin dashboard
 
 Off by default. Set an admin key and restart:
@@ -1130,7 +1187,7 @@ Everything else sits behind the discreet **Settings** link:
 - the few **webmaster settings** that can change while running: `price_sats`,
   `prices` (per-path rules; first match wins), `protect`, `pow_seconds_per_sat`,
   `challenges_per_minute`, `bot_policies` (the four visitor classes as
-  dropdowns) and `paused`. They are validated like the config file, apply
+  dropdowns), `paused` and `paused_pow_difficulty`. They are validated like the config file, apply
   immediately, and are saved under `state_dir` as `config.overrides.json`.
   `config.json` itself is never rewritten. The change is validated, then
   the overrides file is written atomically (mode `0600`), and only then
@@ -1153,9 +1210,10 @@ Everything else sits behind the discreet **Settings** link:
   ports, trusted proxies / IP header, and admin allowed IPs. The live short rate, baseline, ratio and multiplier of each surge group are shown in status (read-only).
   A stolen admin key can change
   prices, protection and pause, but cannot drain or flood the node.
-  **Pause** serves protected paths free and creates no invoices at all,
-  login invoices included (no load on the node); login routes still
-  require their proof-of-work. Only the human admin can toggle pause (on or
+  **Pause** is slow mode (see [Pause](#pause-slow-mode)): protected paths
+  stay protected, the proof-of-work gets much harder for everyone, and no
+  invoices are created at all, login invoices included (no load on the
+  node); login routes still require their proof-of-work. Only the human admin can toggle pause (on or
   off); the AI key may propose it but cannot apply it, even when
   `admin.ai_can_apply` is on. With `ai_can_apply`, the AI may only apply
   changes that make protection stricter or equal (for example a higher

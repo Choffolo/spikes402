@@ -7,6 +7,7 @@ import (
 	"github.com/Choffolo/spikes402/internal/config"
 	"github.com/Choffolo/spikes402/internal/drover"
 	"github.com/Choffolo/spikes402/internal/gate"
+	"github.com/Choffolo/spikes402/pow"
 )
 
 func startDroverLoop(c *drover.Client, g *gate.Gate, cfg *config.Config) {
@@ -84,8 +85,8 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 	if s.Paused != nil {
 		live.Paused = *s.Paused
 	}
-	if d.Prudent {
-		live.Paused = false // never fail open
+	if s.PausedPoWDifficulty != nil && *s.PausedPoWDifficulty >= 0 && *s.PausedPoWDifficulty <= pow.MaxDifficulty {
+		live.PausedPoWDifficulty = *s.PausedPoWDifficulty
 	}
 	if err := g.UpdateSettings(live); err != nil {
 		log.Printf("drover: apply settings: %v", err)

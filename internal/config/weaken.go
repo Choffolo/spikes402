@@ -15,8 +15,11 @@ func WeakensProtection(cur, next *Config) []string {
 		return nil
 	}
 	var why []string
-	if next.Paused && !cur.Paused {
-		why = append(why, "pause would serve protected paths free")
+	if cur.Paused && !next.Paused {
+		why = append(why, "unpausing would end slow mode (proof-of-work gets easier)")
+	}
+	if cur.PausedDifficulty() > next.PausedDifficulty() {
+		why = append(why, fmt.Sprintf("paused_pow_difficulty would fall from %d to %d", cur.PausedDifficulty(), next.PausedDifficulty()))
 	}
 	if next.PriceSats < cur.PriceSats {
 		why = append(why, fmt.Sprintf("price_sats would fall from %d to %d", cur.PriceSats, next.PriceSats))

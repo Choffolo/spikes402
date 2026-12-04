@@ -20,6 +20,7 @@ type Settings struct {
 	PowSecondsPerSat     *int           `json:"pow_seconds_per_sat,omitempty"`
 	ChallengesPerMinute  *int           `json:"challenges_per_minute,omitempty"`
 	Paused               *bool          `json:"paused,omitempty"`
+	PausedPoWDifficulty  *int           `json:"paused_pow_difficulty,omitempty"`
 	MaxInvoicesPerMinute *int           `json:"max_invoices_per_minute,omitempty"`
 	MaxPendingInvoices   *int           `json:"max_pending_invoices,omitempty"`
 	LoginInvoiceLimits   *LoginLimits   `json:"login_invoice_limits,omitempty"`

@@ -22,7 +22,7 @@ function show(){
   stats.textContent="usually about "+fmt(expected);
   rateEl.textContent=fmt(rate)+" hashes/s \u00b7 "+t.toFixed(1)+" s \u00b7 "+n+" thread"+(n>1?"s":"");
   hint.textContent=(running&&a>expected)?"Past the average, still searching: this is normal":"";
-  if(t>=1&&rate>0&&expected/rate>120)say("On this device the puzzle takes about "+dur(expected/rate)+". Paying with the extension or a wallet is much faster.");
+  if(t>=1&&rate>0&&expected/rate>120)say("On this device the puzzle takes about "+dur(expected/rate)+"."+(document.getElementById("open-wallet")?" Paying with the extension or a wallet is much faster.":""));
   if(running&&!reduce()){
     rings.classList.add("is-tick");
     clearTimeout(tickT);
