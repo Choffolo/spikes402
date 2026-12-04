@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - **Behaviour change:** `paused` no longer serves protected paths free.
   It is now slow mode: the proof-of-work gets much harder for everyone
@@ -27,7 +27,7 @@
   every 30 s and reloads itself after two answers in a row that say the
   puzzle got easier.
 
-[Compare with v0.4.0](https://github.com/Choffolo/spikes402/compare/v0.4.0...HEAD)
+[Compare with v0.4.0](https://github.com/Choffolo/spikes402/compare/v0.4.0...v0.5.0)
 
 ## 0.4.0
 
