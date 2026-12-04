@@ -79,6 +79,7 @@ var page = template.Must(template.New("402").Parse(`<!doctype html>
   #pow-rings.is-done .check{transition:none}
  }
  .err{color:#a00}
+ .slow{background:#fff8e6;border-left:4px solid #f7931a;padding:.4rem .7rem;margin:.4rem 0}
  @media (max-width:40rem){.ways{flex-direction:column;gap:.5rem}}
 </style>
 </head>
@@ -94,7 +95,10 @@ or solve a math puzzle with your computer&rsquo;s power.</p>
 {{end}}{{with .Excerpt}}<p>{{.}}</p>
 {{end}}</article>
 {{end}}<div class="paywall">
-<p>This page costs <strong>{{.PriceSats}} {{.SatUnit}}</strong>.</p>
+{{if .Slow}}<p class="slow" role="status"><strong>This page is slow to open right now.</strong>
+A lot of visitors are arriving at once, so the site has switched on extra protection that makes the puzzle take longer for everyone.
+It is not a problem with your device or connection. You can let the puzzle run, or come back a little later when things are back to normal.</p>
+{{end}}<p>This page costs <strong>{{.PriceSats}} {{.SatUnit}}</strong>.</p>
 {{if and .PowFirst .Solve}}
 <h2>Solve the puzzle</h2>
 <p>Your browser searches for a number that unlocks this page: about {{.Attempts}} attempts, using your CPU.

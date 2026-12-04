@@ -146,7 +146,7 @@ function formatSurge(live, cfg) {
 
 function renderCurrent(st) {
   const s = st.settings, n = st.gate.node, p = s.current_pow;
-  const list = [["Origin", s.origin], ["Paused", s.paused ? "yes (protected paths are free)" : "no"],
+  const list = [["Origin", s.origin], ["Paused", s.paused ? "yes (slow mode: much harder puzzles, no new invoices)" : "no"],
     ["Protected", s.protect.join(" ")], ["Price", s.price_sats + " sats"],
     ["Path prices", (s.prices || []).map((r) => r.pattern + " = " + r.price_sats + " sats").join(", ") || "none (default only)"],
     ["Surge", formatSurge(st.gate.surge, s.surge)],
@@ -277,8 +277,7 @@ $("f-protect-add").addEventListener("click", () => $("f-protect").append(protect
 
 function weakenReasons(cur, ch) {
   const why = [];
-  if (ch.paused === true && !cur.paused) why.push("protected paths would be served free (pause)");
-  if (ch.paused === false && cur.paused) why.push("protection would start charging again (unpause)");
+  if (ch.paused === false && cur.paused) why.push("slow mode would end (unpause): proof-of-work gets easier");
   if (ch.price_sats != null && ch.price_sats < cur.price_sats) why.push("the default price would fall");
   if (ch.pow_seconds_per_sat != null && ch.pow_seconds_per_sat < cur.pow_seconds_per_sat) why.push("proof-of-work would get easier");
   if (ch.challenges_per_minute != null && ch.challenges_per_minute > cur.challenges_per_minute) why.push("the per-client rate limit would be raised");

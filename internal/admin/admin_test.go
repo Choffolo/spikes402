@@ -637,8 +637,8 @@ func TestPausePermissions(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/premium/a", nil)
 	wr := httptest.NewRecorder()
 	e.gate.ServeHTTP(wr, req)
-	if wr.Code != http.StatusNotFound {
-		t.Fatalf("paused should be free (origin 404): %d", wr.Code)
+	if wr.Code != http.StatusPaymentRequired {
+		t.Fatalf("paused is slow mode, not free: %d", wr.Code)
 	}
 	if rec, _ := e.call("PUT", "/api/settings", adminKey, map[string]any{"paused": false}); rec.Code != 200 || e.gate.Settings().Paused {
 		t.Fatal("unpause")

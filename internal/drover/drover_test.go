@@ -98,7 +98,7 @@ func TestAcceptMonotonicExpiryAndPrudent(t *testing.T) {
 		t.Fatalf("expired pull: %v", err)
 	}
 	d = st.Unreachable()
-	if !d.Prudent || d.Config.Settings.Paused == nil || *d.Config.Settings.Paused {
+	if !d.Prudent || (d.Config.Settings.Paused != nil && *d.Config.Settings.Paused) {
 		t.Fatalf("prudent after expiry: %+v", d)
 	}
 	if d.Config.Settings.MaxInvoicesPerMinute == nil || *d.Config.Settings.MaxInvoicesPerMinute != PrudentMaxInvoicesPerMinute {
@@ -548,5 +548,26 @@ func testClientConfig(t *testing.T, dir, rawURL string, certDER []byte, pub ed25
 		CAPin:      PinOfDER(certDER),
 		CACertFile: pemPath,
 		VerifyKeys: []string{hex.EncodeToString(pub)},
+	}
+}
+
+func TestPrudentKeepsPauseInForce(t *testing.T) {
+	st, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	start := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return start }
+	priv, pub := testSigner(t)
+	on := true
+	sc := signed(t, priv, 1, start.Add(time.Hour), nil)
+	sc.Settings.Paused = &on
+	if _, err := accept(st, resign(t, priv, sc), pubs(pub)); err != nil {
+		t.Fatalf("paused config: %v", err)
+	}
+	st.now = func() time.Time { return start.Add(2 * time.Hour) }
+	d := st.Unreachable()
+	if !d.Prudent || d.Config.Settings.Paused == nil || !*d.Config.Settings.Paused {
+		t.Fatalf("a cut link lifted the pause: %+v", d)
 	}
 }

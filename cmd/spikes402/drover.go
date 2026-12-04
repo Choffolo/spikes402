@@ -84,9 +84,6 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 	if s.Paused != nil {
 		live.Paused = *s.Paused
 	}
-	if d.Prudent {
-		live.Paused = false // never fail open
-	}
 	if err := g.UpdateSettings(live); err != nil {
 		log.Printf("drover: apply settings: %v", err)
 	}

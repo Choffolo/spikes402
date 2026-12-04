@@ -78,7 +78,13 @@ type Config struct {
 	StateDir             string                  `json:"state_dir"`                                 // spent tokens and withdrawal intents; default "<config dir>/state"
 	Lightning            Lightning               `json:"lightning"`
 
-	Paused bool `json:"paused,omitempty"` // serve protected paths free; no invoices (dashboard toggle)
+	// Paused is slow mode: protected paths stay protected, no new invoices
+	// are created, and every puzzle is made at least PausedPoWDifficulty
+	// bits hard (dashboard toggle; also set by a signed Drover config).
+	Paused bool `json:"paused,omitempty"`
+	// PausedPoWDifficulty is that difficulty. 0 means 34 (about 2.4 hours
+	// on one CPU core with sha256d). It is capped at the algorithm's maximum.
+	PausedPoWDifficulty int `json:"paused_pow_difficulty,omitempty"`
 
 	// PublicStats exposes GET /.spikes402/stats with aggregate counters
 	// (unlocks and sats received). Off by default.
@@ -328,6 +334,9 @@ func (c *Config) complete() error {
 	}
 	if c.PowSecondsPerSat < MinPowSecondsPerSat && !c.UnsafeAllowDangerousConfig {
 		return fmt.Errorf(`"pow_seconds_per_sat" must be at least %g (one CPU-core second per sat) so proof-of-work cannot be switched off; set "unsafe_allow_dangerous_config": true if you really mean a lower value`, MinPowSecondsPerSat)
+	}
+	if c.PausedPoWDifficulty < 0 || c.PausedPoWDifficulty > pow.MaxDifficulty {
+		return fmt.Errorf(`"paused_pow_difficulty" must be between 1 and %d (0 = default %d)`, pow.MaxDifficulty, gate.DefaultPausedPoWDifficulty)
 	}
 	if c.PowAlgorithm == "" {
 		c.PowAlgorithm = pow.SHA256d

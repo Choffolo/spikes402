@@ -103,7 +103,7 @@ var changesSchema = map[string]any{
 				"action":           map[string]any{"type": "string", "enum": []string{"pay", "pow-only", "free", "block"}},
 				"price_multiplier": map[string]any{"type": "number"},
 			}, "required": []string{"action"}}},
-		"paused": map[string]any{"type": "boolean", "description": "when true, protected paths are served free and no invoices are created. The AI cannot apply this; use propose_settings_change."},
+		"paused": map[string]any{"type": "boolean", "description": "when true, slow mode: protected paths need a much harder proof-of-work from everyone and no new invoices are created. The AI cannot apply this; use propose_settings_change."},
 	},
 	"additionalProperties": false,
 }

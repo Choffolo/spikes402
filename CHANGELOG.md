@@ -16,5 +16,10 @@ no behaviour change.
 - A signed config is applied only if it is meant for this
   `instance_id` and `group_id` (see #99).
 - `drover.url` must be `https`. A plain `http` URL is refused.
+- **Behaviour change:** `paused` no longer serves protected paths free.
+  It is now slow mode: the proof-of-work gets much harder for everyone
+  (`paused_pow_difficulty`, default 34 bits), no invoices are created,
+  and the 402 page explains the delay. Prudent mode keeps a pause in
+  force. Pause can be set and reverted with a signed Drover config.
 
 [Compare with v0.3.0](https://github.com/Choffolo/spikes402/compare/v0.3.0...HEAD)
