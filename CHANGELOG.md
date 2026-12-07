@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - The wall knows its own version: release images are built with the tag
   (`v0.6.0` and later), local builds say `dev`. It is sent to Drover at
   registration and on every pull (the existing `version` field, so older
   Drover servers keep working), shown on `/.spikes402/wall-status`, and
   logged at startup. Drover shows it per wall.
+
+[Compare with v0.5.0](https://github.com/Choffolo/spikes402/compare/v0.5.0...v0.6.0)
 
 ## 0.5.0
 
