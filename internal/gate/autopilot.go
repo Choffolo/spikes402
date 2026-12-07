@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/Choffolo/spikes402/internal/version"
 	"github.com/Choffolo/spikes402/pow"
 )
 
@@ -73,7 +74,7 @@ func (a Autopilot) Validate() error {
 func (g *Gate) Challenges() uint64 { return g.challenges.Load() }
 
 // WallStatusPath answers a tiny, cookie-free, cacheable JSON with the pause
-// state, so a slow-mode 402 page can notice when the puzzle gets easier.
+// state and the wall version, so a slow-mode 402 page can notice when the puzzle gets easier.
 const WallStatusPath = "/.spikes402/wall-status"
 
 func (g *Gate) serveWallStatus(w http.ResponseWriter, r *http.Request) {
@@ -84,9 +85,10 @@ func (g *Gate) serveWallStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	set := g.live.Load()
 	body, _ := json.Marshal(struct {
-		Paused           bool `json:"paused"`
-		PausedDifficulty int  `json:"paused_difficulty"`
-	}{set.Paused, pausedParams(set, pow.Params{Algorithm: pow.SHA256d}).Difficulty})
+		Paused           bool   `json:"paused"`
+		PausedDifficulty int    `json:"paused_difficulty"`
+		Version          string `json:"version"`
+	}{set.Paused, pausedParams(set, pow.Params{Algorithm: pow.SHA256d}).Difficulty, version.String()})
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("X-Content-Type-Options", "nosniff")

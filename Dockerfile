@@ -21,6 +21,8 @@ WORKDIR /src
 # plain `docker build` still works (used by scripts/sbom.sh).
 ARG TARGETOS=linux
 ARG TARGETARCH
+# The release workflow passes the tag (for example v0.6.0); local builds stay "dev".
+ARG VERSION=dev
 
 COPY go.mod go.sum ./
 RUN go mod download
@@ -32,7 +34,8 @@ COPY internal ./internal
 COPY pow ./pow
 COPY webbotauth ./webbotauth
 
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/spikes402 ./cmd/spikes402
+RUN case "$VERSION" in ""|*[!A-Za-z0-9._-]*) echo "VERSION must be like v0.6.0, got: $VERSION" >&2; exit 1 ;; esac
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X github.com/Choffolo/spikes402/internal/version.Version=${VERSION}" -o /out/spikes402 ./cmd/spikes402
 RUN mkdir -p /out/state && chmod 0700 /out/state
 
 # Static, non-root, no shell. Includes CA certificates (needed to fetch

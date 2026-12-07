@@ -26,6 +26,7 @@ import (
 	"github.com/Choffolo/spikes402/internal/lightning"
 	"github.com/Choffolo/spikes402/internal/netlimit"
 	"github.com/Choffolo/spikes402/internal/persist"
+	"github.com/Choffolo/spikes402/internal/version"
 	"github.com/Choffolo/spikes402/webbotauth"
 )
 
@@ -248,8 +249,8 @@ func main() {
 		MaxHeaderBytes:    maxHeaderBytes,
 	}
 	p := cfg.PoW(cfg.PriceSats)
-	log.Printf("spikes402 listening on %s, protecting %v of %s at %d sats or %s PoW difficulty %d (~%.1f s on one CPU core)",
-		cfg.Listen, cfg.Protect, cfg.Origin, cfg.PriceSats, p.Algorithm, p.Difficulty, p.ExpectedSeconds())
+	log.Printf("spikes402 %s listening on %s, protecting %v of %s at %d sats or %s PoW difficulty %d (~%.1f s on one CPU core)",
+		version.String(), cfg.Listen, cfg.Protect, cfg.Origin, cfg.PriceSats, p.Algorithm, p.Difficulty, p.ExpectedSeconds())
 	if p.Algorithm == "argon2id" {
 		log.Printf("Argon2id checks: %d MiB each, at most %d at once (budget %d MiB)",
 			p.MemoryMiB, cfg.Argon2MaxMemoryMiB/p.MemoryMiB, cfg.Argon2MaxMemoryMiB)

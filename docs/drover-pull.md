@@ -6,6 +6,11 @@ a group install token, fetch a signed config about once a minute
 (`POST /v1/spent`). Drover never opens inbound webhooks to the instance
 and never holds client keys.
 
+The wall sends its own version (for example `v0.6.0`, or `dev` for a
+local build) when it registers and on every pull, so Drover can show
+which release each wall runs. It is the same `version` field Drover
+already accepts; nothing else is added to the requests.
+
 The client is off until `drover.url` is set.
 
 ```json

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Choffolo/spikes402/internal/version"
 )
 
 // Client is the outbound pull client. It never logs the install token
@@ -68,7 +70,7 @@ func (c *Client) Store() *Store { return c.store }
 
 // Register once with the group token. A 409 (already registered) is success.
 func (c *Client) Register() error {
-	body := map[string]any{"token": c.token, "instance_id": c.cfg.InstanceID}
+	body := map[string]any{"token": c.token, "instance_id": c.cfg.InstanceID, "version": version.String()}
 	if c.cfg.Site != "" {
 		body["site"] = c.cfg.Site
 	}
@@ -98,6 +100,7 @@ func (c *Client) Pull(runningVersion int, status string) (Decision, error) {
 		"token":           c.token,
 		"instance_id":     c.cfg.InstanceID,
 		"running_version": runningVersion,
+		"version":         version.String(),
 	}
 	if status != "" {
 		req["status"] = status

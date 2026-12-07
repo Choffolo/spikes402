@@ -171,12 +171,15 @@ func TestPullTLSPinAndWrongCert(t *testing.T) {
 	dir := t.TempDir()
 	goodCert, goodTLS := mustCert(t, "good")
 	badCert, badTLS := mustCert(t, "bad")
+	var regBody, pullBody map[string]any
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/register", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&regBody)
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"group_id":"shop-a","instance_id":"web-1"}`))
 	})
 	mux.HandleFunc("POST /v1/config", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&pullBody)
 		sc := signed(t, priv, 1, time.Now().Add(time.Hour), nil)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sc)
@@ -213,6 +216,20 @@ func TestPullTLSPinAndWrongCert(t *testing.T) {
 	d, err := c.Pull(0, "")
 	if err != nil || d.Config.Version != 1 {
 		t.Fatalf("pull good: %+v %v", d, err)
+	}
+	// The wall reports its version, using only fields Drover already knows
+	// (Drover rejects unknown fields).
+	known := map[string]bool{"token": true, "instance_id": true, "site": true, "technology": true,
+		"version": true, "running_version": true, "status": true, "error": true}
+	for name, sent := range map[string]map[string]any{"register": regBody, "pull": pullBody} {
+		if sent["version"] != "dev" {
+			t.Fatalf("%s version = %v, want dev in tests", name, sent["version"])
+		}
+		for k := range sent {
+			if !known[k] {
+				t.Fatalf("%s sent unknown field %q", name, k)
+			}
+		}
 	}
 
 	cfg.URL = bad.URL
