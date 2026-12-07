@@ -1123,7 +1123,7 @@ admin, never by the proxy itself.
 - The page notices when the puzzle gets easier: about every 30 seconds it
   reads `GET /.spikes402/wall-status` (a few bytes, no cookies, the same
   answer for everyone, cacheable for 15 seconds, nothing while the tab is
-  hidden) and reloads after two answers in a row that say the pause ended
+  hidden; it also carries the wall `version`) and reloads after two answers in a row that say the pause ended
   or the difficulty fell. An error or a 429 counts as "not easier".
 - No invoice is created while paused, so Lightning payments are off and the
   node gets no extra load. An invoice issued before the pause can still be

@@ -23,10 +23,11 @@ func TestWallStatusEndpoint(t *testing.T) {
 		t.Fatalf("status: %d %v", code, h)
 	}
 	var s struct {
-		Paused           bool `json:"paused"`
-		PausedDifficulty int  `json:"paused_difficulty"`
+		Paused           bool   `json:"paused"`
+		PausedDifficulty int    `json:"paused_difficulty"`
+		Version          string `json:"version"`
 	}
-	if err := json.Unmarshal([]byte(body), &s); err != nil || s.Paused || s.PausedDifficulty != testPausedDifficulty {
+	if err := json.Unmarshal([]byte(body), &s); err != nil || s.Paused || s.PausedDifficulty != testPausedDifficulty || s.Version != "dev" {
 		t.Fatalf("not paused: %q %v", body, err)
 	}
 	f.setPaused(t, true)

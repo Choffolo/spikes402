@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The wall knows its own version: release images are built with the tag
+  (`v0.6.0` and later), local builds say `dev`. It is sent to Drover at
+  registration and on every pull (the existing `version` field, so older
+  Drover servers keep working), shown on `/.spikes402/wall-status`, and
+  logged at startup. Drover shows it per wall.
+
 ## 0.5.0
 
 - **Behaviour change:** `paused` no longer serves protected paths free.
