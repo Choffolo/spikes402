@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -153,6 +154,13 @@ type Gate struct {
 	now        func() time.Time // replaceable in tests
 	live       atomic.Pointer[Settings]
 
+	// mcpBase is the MCP routes from startup. ApplyMCP publishes a copy
+	// that new requests read; the base is never mutated, so free
+	// discovery can be restored after a signed config turns it off.
+	mcpBase []MCPRoute
+	mcpMu   sync.Mutex
+	mcp     atomic.Pointer[mcpSnap]
+
 	// argon limits memory used by concurrent Argon2id checks.
 	argon *argonBudget
 
@@ -269,6 +277,8 @@ func New(opt Options) *Gate {
 		g.sshParams = loginPoW
 		g.sshPre = LoginPreBits
 	}
+	g.mcpBase = cloneMCPRoutes(opt.MCPRoutes)
+	g.mcp.Store(&mcpSnap{routes: cloneMCPRoutes(g.mcpBase)})
 	g.live.Store(&Settings{
 		PriceSats: opt.PriceSats, Prices: append([]PriceRule(nil), opt.Prices...),
 		Protect: append([]string(nil), opt.Protect...), Paused: opt.Paused,

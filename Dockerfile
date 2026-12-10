@@ -1,9 +1,10 @@
 # Spikes402 proxy image. Config is mounted at runtime; secrets come from
 # the environment. Do not bake passwords, seeds, or a live config.json in.
 #
-# Base images are pinned by digest (recorded 2026-11-21). Refresh the
-# digests when you bump Go or the runtime. The digests are multi-arch
-# indexes (linux/amd64 and linux/arm64, among others).
+# Base images are pinned by digest (distroless recorded 2026-11-21, Go
+# refreshed 2026-12-10). Refresh the digests when you bump Go or the
+# runtime. The digests are multi-arch indexes (linux/amd64 and
+# linux/arm64, among others).
 #
 # The build stage runs on the builder's platform and cross-compiles Go
 # (GOARCH=$TARGETARCH). QEMU is not required to *build* linux/arm64 on
@@ -13,8 +14,8 @@
 #   docker build -t spikes402:local .
 #   docker buildx build --platform linux/amd64,linux/arm64 -t spikes402:local .
 
-# Go 1.27.4 on Debian bookworm (matches the module toolchain).
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS build
+# Go 1.27.5 on Debian bookworm (matches the module toolchain).
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
 WORKDIR /src
 
 # Set automatically by BuildKit. Empty TARGETARCH means "the host" so a

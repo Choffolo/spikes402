@@ -122,6 +122,36 @@ Upgrade the walls before you send `settings.autopilot`: like
 `paused_pow_difficulty`, an older wall cannot verify a config that
 carries it and keeps its last good config.
 
+## Bot policies and MCP
+
+`settings.bot_policies` replaces the wall's bot policies. Left out, the
+policies already on the wall stay: the config file, a dashboard edit,
+or the last signed map. The signed JSON uses `omitempty`, so an empty
+map is left out as well. To drop one signed policy, send a map that
+does not include it. A named bot's treatment applies only once that bot
+is verified; an impostor still gets the class policy, or the default.
+One unknown action or a bad price multiplier rejects the whole map, and
+the previous policies stay.
+
+`settings.mcp` changes MCP routes the wall already has. It does not add
+routes. Left out, the wall's own `mcp_routes` are used, including after
+a previous signed overlay. A wall with no `mcp_routes` ignores the object.
+Each signed object is applied on those configured routes, not stacked
+on the previous overlay.
+
+- `free_discovery` false gates every JSON-RPC method (a session listen
+  or close stays free). Left out, or `true`, each route uses its
+  configured free methods, or the defaults when the route listed none.
+- `tool_prices`, when set, replaces per-tool prices on every MCP route.
+  Left out, each route keeps its own prices. Each price must be at least
+  1. An empty map clears per-tool prices, so every call costs
+  `price_sats`. The signed JSON omits an empty map, the same as leaving
+  the field out, so that form keeps each route's own prices. A bad map
+  is ignored, and the routes stay as they were.
+
+Upgrade the walls before you send `bot_policies` or `mcp`. An older wall
+cannot verify a config that carries them and keeps its last good config.
+
 ## Shared spent-token store
 
 When the pull client is on, `POST /v1/spent` is the authoritative

@@ -79,7 +79,7 @@ website sets.
 
 ## Quick start (fake Lightning, no real money)
 
-You need [Go](https://go.dev/dl/) 1.26 or newer (builds use Go 1.27.4 or
+You need [Go](https://go.dev/dl/) 1.26 or newer (builds use Go 1.27.5 or
 later, which has the latest security fixes; `go` downloads it if needed).
 
 ```sh
