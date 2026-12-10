@@ -5,7 +5,7 @@ must solve a short proof-of-work puzzle. No Lightning node is needed for
 this path.
 
 This example is for a **Linux VPS** (or any Linux host) with Docker. It
-uses the published image `ghcr.io/choffolo/spikes402:v0.6.0`, listens only
+uses the published image `ghcr.io/choffolo/spikes402:v0.7.0`, listens only
 on localhost, and offers proof-of-work only.
 
 The ready-to-copy files live in [`examples/quickstart/`](../examples/quickstart/).
