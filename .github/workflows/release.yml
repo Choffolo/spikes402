@@ -111,9 +111,8 @@ jobs:
       - name: Generate SBOMs and scan
         run: ./scripts/sbom.sh
 
-      # Creating the release with GITHUB_TOKEN does not trigger sbom.yml
-      # (GitHub does not re-fire workflows from GITHUB_TOKEN events), so
-      # this job attaches the SBOM and VEX itself.
+      # sbom.yml runs on pull requests and pushes to main only.
+      # Attach the SBOM and VEX to the GitHub Release here.
       - name: Create GitHub Release and attach SBOM
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
