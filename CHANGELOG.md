@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - **MCP routes.** `mcp_routes` gates a Streamable HTTP endpoint one JSON-RPC
   call at a time. Discovery methods stay free and still count against
@@ -9,6 +9,11 @@
   and tool. A batch, or a body the proxy cannot read, costs the highest
   configured price. `spikes402-mcp-client` is a local stdio bridge (not the
   admin server). `demo-origin` serves a small read-only `/mcp`.
+- The admin dashboard can give Googlebot, Bingbot, DuckDuckBot and Applebot
+  a free pass, each off by default. Only a verified crawler gets it; an
+  impostor still follows the class policy.
+
+[Compare with v0.6.0](https://github.com/Choffolo/spikes402/compare/v0.6.0...v0.7.0)
 
 ## 0.6.0
 
