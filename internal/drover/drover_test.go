@@ -588,3 +588,207 @@ func TestPrudentKeepsPauseInForce(t *testing.T) {
 		t.Fatalf("a cut link lifted the pause: %+v", d)
 	}
 }
+
+// The signed JSON is encoding/json of the Settings struct. Field order
+// has to match Drover's struct or a good signature will not verify.
+func TestSettingsJSONMatchesDrover(t *testing.T) {
+	wantTags := []string{
+		"price_sats", "prices", "protect", "pow_seconds_per_sat",
+		"challenges_per_minute", "paused", "paused_pow_difficulty",
+		"autopilot", "max_invoices_per_minute", "max_pending_invoices",
+		"login_invoice_limits", "ssh_gate", "bot_policies", "mcp",
+	}
+	typ := reflect.TypeOf(Settings{})
+	if typ.NumField() != len(wantTags) {
+		t.Fatalf("Settings has %d fields, want %d", typ.NumField(), len(wantTags))
+	}
+	for i, name := range wantTags {
+		tag, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if tag != name {
+			t.Fatalf("field %d json name %q, want %q", i, tag, name)
+		}
+	}
+	if got := jsonNames(BotPolicy{}); !reflect.DeepEqual(got, []string{"action", "price_multiplier"}) {
+		t.Fatalf("BotPolicy tags: %v", got)
+	}
+	if got := jsonNames(MCPSettings{}); !reflect.DeepEqual(got, []string{"free_discovery", "tool_prices"}) {
+		t.Fatalf("MCPSettings tags: %v", got)
+	}
+	botAction := reflect.TypeOf(BotPolicy{}.Action)
+	if botAction.Kind() != reflect.String {
+		t.Fatalf("BotPolicy.Action kind %s", botAction.Kind())
+	}
+	if reflect.TypeOf(BotPolicy{}.PriceMultiplier).Kind() != reflect.Float64 {
+		t.Fatal("BotPolicy.PriceMultiplier is not float64")
+	}
+	if reflect.TypeOf(MCPSettings{}.FreeDiscovery).String() != "*bool" {
+		t.Fatalf("FreeDiscovery type %s", reflect.TypeOf(MCPSettings{}.FreeDiscovery))
+	}
+	if reflect.TypeOf(MCPSettings{}.ToolPrices).String() != "map[string]int" {
+		t.Fatalf("ToolPrices type %s", reflect.TypeOf(MCPSettings{}.ToolPrices))
+	}
+
+	price, pows, cpm := 2, 5, 30
+	paused := true
+	bits, maxInv, maxPend, sshPrice := 32, 10, 20, 3
+	free := false
+	raw, err := json.Marshal(Settings{
+		PriceSats: &price, Prices: map[string]int{"/a": 4}, Protect: []string{"/x"},
+		PowSecondsPerSat: &pows, ChallengesPerMinute: &cpm, Paused: &paused,
+		PausedPoWDifficulty:  &bits,
+		Autopilot:            &Autopilot{Mode: "adapt", MinBits: 32, MaxBits: 40, MaxHours: 6},
+		MaxInvoicesPerMinute: &maxInv, MaxPendingInvoices: &maxPend,
+		LoginInvoiceLimits: &LoginLimits{
+			AccountNetworkOpen: 2, AccountNetworkPerMinute: 6,
+			NetworkPerMinute: 20, PerMinute: 60, Open: 500,
+		},
+		SSHGate: &SSHGate{Helper: "/bin/allow", AllowSeconds: 30, Price: &sshPrice},
+		BotPolicies: map[string]BotPolicy{
+			"Googlebot": {Action: "free"},
+			"impostor":  {Action: "pay", PriceMultiplier: 2},
+		},
+		MCP: &MCPSettings{FreeDiscovery: &free, ToolPrices: map[string]int{"cheap": 1, "premium": 50}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"price_sats":2,"prices":{"/a":4},"protect":["/x"],"pow_seconds_per_sat":5,"challenges_per_minute":30,"paused":true,"paused_pow_difficulty":32,"autopilot":{"mode":"adapt","min_bits":32,"max_bits":40,"max_hours":6},"max_invoices_per_minute":10,"max_pending_invoices":20,"login_invoice_limits":{"account_network_open":2,"account_network_per_minute":6,"network_per_minute":20,"per_minute":60,"open":500},"ssh_gate":{"helper":"/bin/allow","allow_seconds":30,"price":3},"bot_policies":{"Googlebot":{"action":"free"},"impostor":{"action":"pay","price_multiplier":2}},"mcp":{"free_discovery":false,"tool_prices":{"cheap":1,"premium":50}}}`
+	if string(raw) != want {
+		t.Fatalf("settings JSON:\n%s\nwant:\n%s", raw, want)
+	}
+	keys, err := objectKeys(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(keys, wantTags) {
+		t.Fatalf("JSON key order %v", keys)
+	}
+}
+
+func TestVerifyBotPoliciesAndMCP(t *testing.T) {
+	priv, pub := testSigner(t)
+	free := true
+	price := 2
+	sc := SignedConfig{
+		GroupConfig: GroupConfig{
+			Version:   4,
+			ExpiresAt: time.Now().Add(time.Hour).UTC().Truncate(time.Second),
+			Settings: Settings{
+				PriceSats: &price,
+				BotPolicies: map[string]BotPolicy{
+					"Googlebot": {Action: "free"},
+					"impostor":  {Action: "pow-only", PriceMultiplier: 1.5},
+				},
+				MCP: &MCPSettings{
+					FreeDiscovery: &free,
+					ToolPrices:    map[string]int{"cheap": 1, "premium": 50},
+				},
+			},
+		},
+		GroupID: "shop-a", InstanceID: "web-1", Alg: sigAlg,
+	}
+	sc = resign(t, priv, sc)
+	if !Verify(sc, pubs(pub)) {
+		t.Fatal("fresh signature did not verify")
+	}
+	raw, err := json.Marshal(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got SignedConfig
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !Verify(got, pubs(pub)) {
+		t.Fatal("signature did not survive a JSON round trip")
+	}
+	if got.Settings.BotPolicies["Googlebot"].Action != "free" || got.Settings.MCP == nil || got.Settings.MCP.ToolPrices["premium"] != 50 || got.Settings.MCP.FreeDiscovery == nil || !*got.Settings.MCP.FreeDiscovery {
+		t.Fatalf("round trip lost fields: %+v", got.Settings)
+	}
+	got.Settings.BotPolicies["Googlebot"] = BotPolicy{Action: "block"}
+	if Verify(got, pubs(pub)) {
+		t.Fatal("tampered bot policy verified")
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	got.Settings.MCP.ToolPrices["premium"] = 1
+	if Verify(got, pubs(pub)) {
+		t.Fatal("tampered mcp tool price verified")
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	got.Settings.MCP.FreeDiscovery = &off
+	if Verify(got, pubs(pub)) {
+		t.Fatal("tampered free_discovery verified")
+	}
+}
+
+func jsonNames(v any) []string {
+	typ := reflect.TypeOf(v)
+	out := make([]string, typ.NumField())
+	for i := range out {
+		out[i], _, _ = strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+	}
+	return out
+}
+
+func objectKeys(raw []byte) ([]string, error) {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	return readKeys(dec)
+}
+
+func readKeys(dec *json.Decoder) ([]string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, errors.New("not an object")
+	}
+	var keys []string
+	for dec.More() {
+		tok, err = dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, tok.(string))
+		if err := skipJSON(dec); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+func skipJSON(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch d {
+	case '{', '[':
+		for dec.More() {
+			if d == '{' {
+				if _, err := dec.Token(); err != nil {
+					return err
+				}
+			}
+			if err := skipJSON(dec); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	default:
+		return errors.New("bad delimiter")
+	}
+}

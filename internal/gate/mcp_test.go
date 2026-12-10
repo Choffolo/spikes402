@@ -506,3 +506,87 @@ func TestMCPInvoiceCapsOnGatedCallsOnly(t *testing.T) {
 		t.Fatalf("other tool: invoices %d", ln.n.Load())
 	}
 }
+
+func TestApplyMCPPerRoute(t *testing.T) {
+	routes := []MCPRoute{
+		{Path: "/mcp", FreeMethods: []string{"ping"}, ToolPrices: map[string]int{"premium": 50}},
+		{Path: "/agent", ToolPrices: map[string]int{"other": 7}},
+	}
+	if err := CheckMCPRoutes(routes, nil); err != nil {
+		t.Fatal(err)
+	}
+	f := newMCPFixture(t, 0, routes)
+	off := false
+	if err := f.gate.ApplyMCP(&off, map[string]int{"nope": 0}); err == nil {
+		t.Fatal("bad price accepted")
+	}
+	if rec := f.post("/mcp", rpcCall("ping", ""), nil); rec.Code != http.StatusOK {
+		t.Fatalf("rejected overlay changed ping: %d", rec.Code)
+	}
+	if err := f.gate.ApplyMCP(&off, nil); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.post("/mcp", rpcCall("ping", ""), nil); rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("custom free method still open: %d", rec.Code)
+	}
+	if rec := f.post("/agent", rpcCall("initialize", ""), nil); rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("default discovery on /agent: %d", rec.Code)
+	}
+	on := true
+	if err := f.gate.ApplyMCP(&on, map[string]int{"premium": 3}); err != nil {
+		t.Fatal(err)
+	}
+	// ping is the route's own free list, not the built-in defaults.
+	if rec := f.post("/mcp", rpcCall("ping", ""), nil); rec.Code != http.StatusOK {
+		t.Fatalf("ping not restored: %d", rec.Code)
+	}
+	if rec := f.post("/mcp", rpcCall("tools/list", ""), nil); rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("tools/list became free: %d", rec.Code)
+	}
+	if rec := f.post("/agent", rpcCall("initialize", ""), nil); rec.Code != http.StatusOK {
+		t.Fatalf("/agent discovery: %d", rec.Code)
+	}
+	prem := must402(t, f.post("/mcp", rpcCall("tools/call", "premium"), nil))
+	other := must402(t, f.post("/agent", rpcCall("tools/call", "other"), nil))
+	if prem.PriceSats != 3 || other.PriceSats != 10 {
+		t.Fatalf("override: premium %d other %d", prem.PriceSats, other.PriceSats)
+	}
+	if err := f.gate.ApplyMCP(nil, map[string]int{"other": 7, "premium": 50}); err != nil {
+		t.Fatal(err)
+	}
+	prem = must402(t, f.post("/mcp", rpcCall("tools/call", "premium"), nil))
+	other = must402(t, f.post("/agent", rpcCall("tools/call", "other"), nil))
+	if prem.PriceSats != 50 || other.PriceSats != 7 {
+		t.Fatalf("updated: premium %d other %d", prem.PriceSats, other.PriceSats)
+	}
+	if err := f.gate.ApplyMCP(nil, map[string]int{}); err != nil {
+		t.Fatal(err)
+	}
+	prem = must402(t, f.post("/mcp", rpcCall("tools/call", "premium"), nil))
+	other = must402(t, f.post("/agent", rpcCall("tools/call", "other"), nil))
+	if prem.PriceSats != 10 || other.PriceSats != 10 {
+		t.Fatalf("cleared: premium %d other %d", prem.PriceSats, other.PriceSats)
+	}
+	if rec := f.post("/mcp", rpcCall("ping", ""), nil); rec.Code != http.StatusOK {
+		t.Fatalf("clearing prices closed ping: %d", rec.Code)
+	}
+	if err := f.gate.ApplyMCP(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	prem = must402(t, f.post("/mcp", rpcCall("tools/call", "premium"), nil))
+	other = must402(t, f.post("/agent", rpcCall("tools/call", "other"), nil))
+	if prem.PriceSats != 50 || other.PriceSats != 7 {
+		t.Fatalf("restored: premium %d other %d", prem.PriceSats, other.PriceSats)
+	}
+
+	bare := New(Options{
+		PriceSats: 10, Protect: []string{"/x"},
+		PoW:          func(int64) pow.Params { return pow.Params{Algorithm: pow.SHA256d, Difficulty: 8} },
+		ChallengeTTL: time.Minute, SecretKey: []byte(strings.Repeat("s", 32)),
+		Lightning: lightning.NewFake(), Next: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		ChallengesPerMinute: 10, MaxInvoicesPerMinute: 10, MaxPendingInvoices: 10,
+	})
+	if err := bare.ApplyMCP(&off, map[string]int{"x": 0}); err != nil {
+		t.Fatalf("no routes: %v", err)
+	}
+}

@@ -13,19 +13,39 @@ import (
 const sigAlg = "ed25519"
 
 // Settings is the live-editable, non-secret subset of a wall config.
+// Field order, names, tags and types match Drover's Settings
+// (internal/rollout). Both sides sign by re-encoding this struct with
+// encoding/json, so a reorder would reject a good signature.
 type Settings struct {
-	PriceSats            *int           `json:"price_sats,omitempty"`
-	Prices               map[string]int `json:"prices,omitempty"`
-	Protect              []string       `json:"protect,omitempty"`
-	PowSecondsPerSat     *int           `json:"pow_seconds_per_sat,omitempty"`
-	ChallengesPerMinute  *int           `json:"challenges_per_minute,omitempty"`
-	Paused               *bool          `json:"paused,omitempty"`
-	PausedPoWDifficulty  *int           `json:"paused_pow_difficulty,omitempty"`
-	Autopilot            *Autopilot     `json:"autopilot,omitempty"`
-	MaxInvoicesPerMinute *int           `json:"max_invoices_per_minute,omitempty"`
-	MaxPendingInvoices   *int           `json:"max_pending_invoices,omitempty"`
-	LoginInvoiceLimits   *LoginLimits   `json:"login_invoice_limits,omitempty"`
-	SSHGate              *SSHGate       `json:"ssh_gate,omitempty"`
+	PriceSats            *int                 `json:"price_sats,omitempty"`
+	Prices               map[string]int       `json:"prices,omitempty"`
+	Protect              []string             `json:"protect,omitempty"`
+	PowSecondsPerSat     *int                 `json:"pow_seconds_per_sat,omitempty"`
+	ChallengesPerMinute  *int                 `json:"challenges_per_minute,omitempty"`
+	Paused               *bool                `json:"paused,omitempty"`
+	PausedPoWDifficulty  *int                 `json:"paused_pow_difficulty,omitempty"`
+	Autopilot            *Autopilot           `json:"autopilot,omitempty"`
+	MaxInvoicesPerMinute *int                 `json:"max_invoices_per_minute,omitempty"`
+	MaxPendingInvoices   *int                 `json:"max_pending_invoices,omitempty"`
+	LoginInvoiceLimits   *LoginLimits         `json:"login_invoice_limits,omitempty"`
+	SSHGate              *SSHGate             `json:"ssh_gate,omitempty"`
+	BotPolicies          map[string]BotPolicy `json:"bot_policies,omitempty"`
+	MCP                  *MCPSettings         `json:"mcp,omitempty"`
+}
+
+// BotPolicy is one bot_policies entry. Action is pay, pow-only, free or
+// block. A missing price_multiplier means 1.
+type BotPolicy struct {
+	Action          string  `json:"action"`
+	PriceMultiplier float64 `json:"price_multiplier,omitempty"`
+}
+
+// MCPSettings adjusts MCP routes the wall already has. It does not add
+// routes. FreeDiscovery false gates every JSON-RPC method; true restores
+// each route's configured free methods. ToolPrices replaces per-tool prices.
+type MCPSettings struct {
+	FreeDiscovery *bool          `json:"free_discovery,omitempty"`
+	ToolPrices    map[string]int `json:"tool_prices,omitempty"`
 }
 
 // Autopilot is what the wall does on its own while the link is lost.

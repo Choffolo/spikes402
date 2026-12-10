@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -121,14 +122,56 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 	if s.PausedPoWDifficulty != nil && *s.PausedPoWDifficulty >= 0 && *s.PausedPoWDifficulty <= pow.MaxDifficulty {
 		live.PausedPoWDifficulty = *s.PausedPoWDifficulty
 	}
+	// Nil leaves the policies the wall already has (its config, or a
+	// later local edit). A map, including an empty one, replaces them,
+	// and only after every entry is valid: one bad action or multiplier
+	// keeps the previous policies.
+	if s.BotPolicies != nil {
+		pols, err := botPolicies(s.BotPolicies)
+		if err != nil {
+			log.Printf("drover: bot_policies ignored: %v", err)
+		} else {
+			live.Policies = pols
+		}
+	}
 	if err := g.UpdateSettings(live); err != nil {
 		log.Printf("drover: apply settings: %v", err)
+	}
+	// Each pull is the whole signed mcp object, applied on the wall's
+	// configured routes. Nil (left out of the signed JSON) drops any
+	// previous overlay. A bad tool price changes nothing.
+	var free *bool
+	var prices map[string]int
+	if s.MCP != nil {
+		free, prices = s.MCP.FreeDiscovery, s.MCP.ToolPrices
+	}
+	if err := g.ApplyMCP(free, prices); err != nil {
+		log.Printf("drover: mcp ignored: %v", err)
 	}
 	if d.Prudent || d.SSHChanged {
 		if err := g.SetSSHGate(toGateSSH(s.SSHGate)); err != nil {
 			log.Printf("drover: apply ssh_gate: %v", err)
 		}
 	}
+}
+
+// maxDroverBotPolicies matches the dashboard cap, so a signed config
+// cannot install a larger map than a local edit.
+const maxDroverBotPolicies = 100
+
+func botPolicies(in map[string]drover.BotPolicy) (map[string]gate.Policy, error) {
+	if len(in) > maxDroverBotPolicies {
+		return nil, fmt.Errorf("too many bot_policies")
+	}
+	out := make(map[string]gate.Policy, len(in))
+	for k, p := range in {
+		gp := gate.Policy{Action: gate.Action(p.Action), PriceMultiplier: p.PriceMultiplier}
+		if err := gp.Validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", k, err)
+		}
+		out[k] = gp
+	}
+	return out, nil
 }
 
 func toGateSSH(g *drover.SSHGate) *gate.SSHGate {

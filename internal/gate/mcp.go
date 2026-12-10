@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"mime"
 	"net/http"
@@ -291,9 +292,10 @@ func mcpResource(route *MCPRoute, httpMethod string, call mcpCall) string {
 
 func (g *Gate) mcpRoute(p string) *MCPRoute {
 	key := matchKey(p, false)
-	for i := range g.opt.MCPRoutes {
-		if matchKey(g.opt.MCPRoutes[i].Path, false) == key {
-			return &g.opt.MCPRoutes[i]
+	routes := g.mcpRoutes()
+	for i := range routes {
+		if matchKey(routes[i].Path, false) == key {
+			return &routes[i]
 		}
 	}
 	return nil
@@ -303,14 +305,106 @@ func (g *Gate) mcpRoute(p string) *MCPRoute {
 // (/mcp.json) or anything below it (/mcp/x).
 func (g *Gate) nearMCPRoutes(p string) []*MCPRoute {
 	key := matchKey(p, false)
+	routes := g.mcpRoutes()
 	var near []*MCPRoute
-	for i := range g.opt.MCPRoutes {
-		rk := matchKey(g.opt.MCPRoutes[i].Path, false)
+	for i := range routes {
+		rk := matchKey(routes[i].Path, false)
 		if key == rk || strings.HasPrefix(key, rk+".") || strings.HasPrefix(key, rk+"/") {
-			near = append(near, &g.opt.MCPRoutes[i])
+			near = append(near, &routes[i])
 		}
 	}
 	return near
+}
+
+// mcpSnap is the MCP routes new requests read. It is never mutated
+// after it is published.
+type mcpSnap struct {
+	routes []MCPRoute
+}
+
+func (g *Gate) mcpRoutes() []MCPRoute {
+	if s := g.mcp.Load(); s != nil {
+		return s.routes
+	}
+	return nil
+}
+
+// cloneStrings copies s. Nil stays nil (built-in free methods); an
+// empty slice stays empty (every JSON-RPC method gated).
+func cloneStrings(s []string) []string {
+	if s == nil {
+		return nil
+	}
+	return append([]string{}, s...)
+}
+
+func cloneMCPRoutes(in []MCPRoute) []MCPRoute {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]MCPRoute, len(in))
+	for i := range in {
+		out[i] = in[i]
+		out[i].FreeMethods = cloneStrings(in[i].FreeMethods)
+		if in[i].ToolPrices != nil {
+			out[i].ToolPrices = maps.Clone(in[i].ToolPrices)
+		}
+	}
+	return out
+}
+
+// ApplyMCP sets the live MCP routes from the wall's configured routes
+// plus one signed overlay. A gate with no MCP routes does nothing.
+//
+// The overlay is not stacked on the previous one. free == nil or true
+// keeps each route's configured free methods (the built-in defaults when
+// the route listed none). false gates every JSON-RPC method; session
+// listen and close stay free. prices == nil keeps each route's configured
+// tool prices. Any other map replaces tool_prices on every route, and an
+// empty map clears them so each call costs the site price.
+//
+// Each price must be between 1 and the maximum CheckMCPRoutes allows,
+// and each name must be a tool name. A bad map changes nothing.
+func (g *Gate) ApplyMCP(free *bool, prices map[string]int) error {
+	if len(g.mcpBase) == 0 {
+		return nil
+	}
+	if prices != nil {
+		if err := checkMCPToolPrices(prices); err != nil {
+			return err
+		}
+	}
+	g.mcpMu.Lock()
+	defer g.mcpMu.Unlock()
+	next := cloneMCPRoutes(g.mcpBase)
+	if free != nil && !*free {
+		for i := range next {
+			// Empty, not nil: a nil list means the built-in defaults.
+			next[i].FreeMethods = []string{}
+		}
+	}
+	if prices != nil {
+		for i := range next {
+			next[i].ToolPrices = maps.Clone(prices)
+		}
+	}
+	g.mcp.Store(&mcpSnap{routes: next})
+	return nil
+}
+
+func checkMCPToolPrices(prices map[string]int) error {
+	if len(prices) > maxMCPTools {
+		return fmt.Errorf("mcp tool_prices can list at most %d tools", maxMCPTools)
+	}
+	for name, price := range prices {
+		if !validConfigName(name) {
+			return fmt.Errorf("mcp tool_prices key %q is not a tool name", name)
+		}
+		if price < 1 || price > maxMCPToolPrice {
+			return fmt.Errorf("mcp tool_prices[%q] must be between 1 and %d", name, maxMCPToolPrice)
+		}
+	}
+	return nil
 }
 
 func mcpJSONChallenge(r *http.Request) bool {
