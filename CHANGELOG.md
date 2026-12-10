@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+
+- A signed Drover config applies `bot_policies` and `mcp` settings
+  atomically on the wall (#115). Verified search engines can receive a
+  free pass; impostors still receive 402. `free_discovery` and
+  `tool_prices` apply on the configured `mcp_routes`.
+- Security toolchain upgrades: Go 1.27.5 and `golang.org/x/net` v0.64.0
+  (addressing GO-2026-7039, GO-2026-7051, GO-2026-7052).
+
+[Compare with v0.7.0](https://github.com/Choffolo/spikes402/compare/v0.7.0...v0.8.0)
+
 ## 0.7.0
 
 - **MCP routes.** `mcp_routes` gates a Streamable HTTP endpoint one JSON-RPC
