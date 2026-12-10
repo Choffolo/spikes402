@@ -167,6 +167,8 @@ async function loadSettings() {
 }
 const POLICY_CLASSES = ["unknown", "impostor", "verified", "verified-signed"];
 const POLICY_ACTIONS = [["pay", "Pay"], ["pow-only", "PoW only"], ["free", "Free"], ["block", "Block"]];
+// Free-pass checkboxes. Must match dashboardSearchEngine in the admin server.
+const SEARCH_ENGINES = ["Googlebot", "Bingbot", "DuckDuckBot", "Applebot"];
 
 function fillSettings(s) {
   $("f-price").value = s.price_sats; $("f-sps").value = s.pow_seconds_per_sat; $("f-cpm").value = s.challenges_per_minute;
@@ -197,6 +199,10 @@ function fillPolicies(pol) {
     }
     sel.value = (pol[k] && pol[k].action) || "pay";
   }
+  for (const name of SEARCH_ENGINES) {
+    const p = pol[name];
+    $("se-" + name).checked = !!(p && p.action === "free");
+  }
 }
 function readPolicies() {
   const out = {};
@@ -212,12 +218,38 @@ function readPolicies() {
       out[k] = { action: "pay", price_multiplier: mult };
     }
   }
+  for (const name of SEARCH_ENGINES) {
+    const prev = cur[name] || {};
+    if ($("se-" + name).checked) {
+      out[name] = { action: "free" };
+      // A pass that already has a multiplier keeps it. Checking a box
+      // that was off sets exactly {"action":"free"}.
+      if (prev.action === "free" && prev.price_multiplier && prev.price_multiplier !== 1) {
+        out[name].price_multiplier = prev.price_multiplier;
+      }
+    } else if (prev.action === "free") {
+      out[name] = null; // remove this free pass
+    }
+  }
   return out;
 }
 function classPolicies(pol) {
   const out = {};
   for (const k of POLICY_CLASSES) {
     if (pol && pol[k]) out[k] = pol[k];
+  }
+  return out;
+}
+// What readPolicies returns when the form still matches pol.
+function dashboardPolicies(pol) {
+  const out = classPolicies(pol);
+  pol = pol || {};
+  for (const name of SEARCH_ENGINES) {
+    const p = pol[name];
+    if (p && p.action === "free") {
+      out[name] = { action: "free" };
+      if (p.price_multiplier && p.price_multiplier !== 1) out[name].price_multiplier = p.price_multiplier;
+    }
   }
   return out;
 }
@@ -336,7 +368,7 @@ $("set-form").addEventListener("submit", async (e) => {
     if (+$("f-sps").value !== cur.pow_seconds_per_sat) ch.pow_seconds_per_sat = +$("f-sps").value;
     if (+$("f-cpm").value !== cur.challenges_per_minute) ch.challenges_per_minute = +$("f-cpm").value;
     const pol = readPolicies();
-    if (JSON.stringify(pol) !== JSON.stringify(classPolicies(cur.bot_policies))) ch.bot_policies = pol;
+    if (JSON.stringify(pol) !== JSON.stringify(dashboardPolicies(cur.bot_policies))) ch.bot_policies = pol;
     if (!Object.keys(ch).length) return msg("set-msg", "Nothing changed.");
     const why = weakenReasons(cur, ch);
     if (state.role !== "admin") {

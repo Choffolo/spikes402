@@ -423,15 +423,32 @@ func (s *Server) apply(ch config.Changes, by Role) (config.Public, error) {
 	return n.Public(), nil
 }
 
+// dashboardSearchEngines are the free-pass checkboxes. JSON null for one
+// of these names removes that entry. Omitting the name leaves it alone,
+// so a partial update does not clear a pass the caller did not mention.
+func dashboardSearchEngine(name string) bool {
+	switch name {
+	case "Googlebot", "Bingbot", "DuckDuckBot", "Applebot":
+		return true
+	default:
+		return false
+	}
+}
+
 // mergeBotPolicies keeps named-bot and URL policies that the dashboard
 // does not edit. The four class keys in incoming are authoritative
-// (omitting one reverts it to the default "pay").
+// (omitting one reverts it to the default "pay"). An empty policy for a
+// search-engine checkbox (JSON null) removes that bot's entry.
 func mergeBotPolicies(current, incoming map[string]gate.Policy) map[string]gate.Policy {
 	out := maps.Clone(current)
 	if out == nil {
 		out = map[string]gate.Policy{}
 	}
 	for k, v := range incoming {
+		if dashboardSearchEngine(k) && v.Action == "" && v.PriceMultiplier == 0 {
+			delete(out, k)
+			continue
+		}
 		out[k] = v
 	}
 	for _, k := range []string{string(botid.Unknown), string(botid.Impostor), string(botid.Verified), string(botid.Signed)} {

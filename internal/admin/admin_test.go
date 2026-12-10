@@ -106,9 +106,18 @@ func TestDashboardStatic(t *testing.T) {
 	}
 	// One main page (the siege field) with settings behind a link, no inline script.
 	rec, _ := e.call("GET", "/", "", nil)
-	if body := rec.Body.String(); !strings.Contains(body, `id="field"`) || !strings.Contains(body, `href="#settings"`) ||
+	body := rec.Body.String()
+	if !strings.Contains(body, `id="field"`) || !strings.Contains(body, `href="#settings"`) ||
 		strings.Contains(body, "<script>") {
 		t.Fatal("unexpected index.html")
+	}
+	if !strings.Contains(body, "Search engines") || !strings.Contains(body, "official IP ranges and reverse DNS") || !strings.Contains(body, "An impostor never does.") {
+		t.Fatal("search-engine section missing")
+	}
+	for _, name := range []string{"Googlebot", "Bingbot", "DuckDuckBot", "Applebot"} {
+		if !strings.Contains(body, `id="se-`+name+`" type="checkbox"`) || strings.Contains(body, `id="se-`+name+`" type="checkbox" checked`) {
+			t.Fatalf("%s checkbox missing or on by default", name)
+		}
 	}
 	// Visitor-controlled text (paths, bot names) must never be parsed as HTML.
 	for _, p := range []string{"/app.js", "/siege-art.js"} {
@@ -608,6 +617,105 @@ func TestWebmasterSettings(t *testing.T) {
 	}
 }
 
+func TestSearchEngineFreePass(t *testing.T) {
+	e := newEnvJSON(t, "", `"bot_policies":{"GPTBot":{"action":"block"},"ClaudeBot":{"action":"pay","price_multiplier":3},"verified":{"action":"pay","price_multiplier":2},"impostor":{"action":"pow-only"},"Googlebot":{"action":"free","price_multiplier":4}},`)
+	// A dashboard save that leaves Googlebot checked keeps its multiplier
+	// and does not touch other named bots or the class policies it sends.
+	rec, out := e.call("PUT", "/api/settings", adminKey, map[string]any{"bot_policies": map[string]any{
+		"impostor":  map[string]any{"action": "pow-only"},
+		"verified":  map[string]any{"action": "pay", "price_multiplier": 2},
+		"Googlebot": map[string]any{"action": "free", "price_multiplier": 4},
+		"Bingbot":   map[string]any{"action": "free"},
+	}})
+	if rec.Code != 200 {
+		t.Fatalf("check: %d %v", rec.Code, out)
+	}
+	pol, _ := out["bot_policies"].(map[string]any)
+	if pol["Googlebot"].(map[string]any)["action"] != "free" || pol["Googlebot"].(map[string]any)["price_multiplier"] != 4.0 {
+		t.Fatalf("Googlebot: %v", pol["Googlebot"])
+	}
+	if pol["Bingbot"].(map[string]any)["action"] != "free" || pol["GPTBot"].(map[string]any)["action"] != "block" || pol["ClaudeBot"].(map[string]any)["price_multiplier"] != 3.0 {
+		t.Fatalf("preserved: %v", pol)
+	}
+	if pol["verified"].(map[string]any)["price_multiplier"] != 2.0 || pol["impostor"].(map[string]any)["action"] != "pow-only" {
+		t.Fatalf("classes: %v", pol)
+	}
+
+	// Unchecking sends null and removes only that free pass.
+	rec, out = e.call("PUT", "/api/settings", adminKey, map[string]any{"bot_policies": map[string]any{
+		"impostor":  map[string]any{"action": "pow-only"},
+		"verified":  map[string]any{"action": "pay", "price_multiplier": 2},
+		"Googlebot": nil,
+		"Bingbot":   map[string]any{"action": "free"},
+	}})
+	if rec.Code != 200 {
+		t.Fatalf("uncheck: %d %v", rec.Code, out)
+	}
+	pol, _ = out["bot_policies"].(map[string]any)
+	if _, ok := pol["Googlebot"]; ok {
+		t.Fatalf("Googlebot still set: %v", pol)
+	}
+	if pol["Bingbot"].(map[string]any)["action"] != "free" || pol["GPTBot"].(map[string]any)["action"] != "block" || pol["ClaudeBot"].(map[string]any)["price_multiplier"] != 3.0 {
+		t.Fatalf("after uncheck: %v", pol)
+	}
+
+	// Omitting a search engine does not clear it. Omitting a class still does.
+	rec, out = e.call("PUT", "/api/settings", adminKey, map[string]any{"bot_policies": map[string]any{
+		"unknown": map[string]any{"action": "block"},
+	}})
+	if rec.Code != 200 {
+		t.Fatalf("omit: %d %v", rec.Code, out)
+	}
+	pol, _ = out["bot_policies"].(map[string]any)
+	if pol["Bingbot"].(map[string]any)["action"] != "free" || pol["GPTBot"].(map[string]any)["action"] != "block" || pol["ClaudeBot"].(map[string]any)["price_multiplier"] != 3.0 {
+		t.Fatalf("omit should keep named bots: %v", pol)
+	}
+	if _, ok := pol["verified"]; ok || pol["unknown"].(map[string]any)["action"] != "block" {
+		t.Fatalf("class keys: %v", pol)
+	}
+
+	// JSON null removes each checkbox bot and nothing else.
+	for _, name := range []string{"Googlebot", "Bingbot", "DuckDuckBot", "Applebot"} {
+		body := map[string]any{"bot_policies": map[string]any{
+			"unknown": map[string]any{"action": "block"},
+			name:      map[string]any{"action": "free"},
+		}}
+		if rec, out = e.call("PUT", "/api/settings", adminKey, body); rec.Code != 200 {
+			t.Fatalf("set %s: %d %v", name, rec.Code, out)
+		}
+		body["bot_policies"].(map[string]any)[name] = nil
+		if rec, out = e.call("PUT", "/api/settings", adminKey, body); rec.Code != 200 {
+			t.Fatalf("clear %s: %d %v", name, rec.Code, out)
+		}
+		pol, _ = out["bot_policies"].(map[string]any)
+		if _, ok := pol[name]; ok || pol["GPTBot"].(map[string]any)["action"] != "block" {
+			t.Fatalf("clear %s: %v", name, pol)
+		}
+	}
+
+	// Null is not a way to delete a bot the checkboxes do not own.
+	if rec, out = e.call("PUT", "/api/settings", adminKey, map[string]any{"bot_policies": map[string]any{"GPTBot": nil}}); rec.Code != 400 || e.gate.Settings().Policies["GPTBot"].Action != gate.ActionBlock {
+		t.Fatalf("null GPTBot: %d %v policies=%v", rec.Code, out, e.gate.Settings().Policies)
+	}
+	// A block (or a price multiplier) on a search engine is not a free pass,
+	// so a save that simply omits the name keeps it.
+	if rec, out = e.call("PUT", "/api/settings", adminKey, map[string]any{"bot_policies": map[string]any{
+		"unknown":   map[string]any{"action": "block"},
+		"Googlebot": map[string]any{"action": "block", "price_multiplier": 5},
+	}}); rec.Code != 200 {
+		t.Fatalf("block: %d %v", rec.Code, out)
+	}
+	if rec, out = e.call("PUT", "/api/settings", adminKey, map[string]any{"bot_policies": map[string]any{
+		"unknown": map[string]any{"action": "block"},
+	}}); rec.Code != 200 {
+		t.Fatalf("omit block: %d %v", rec.Code, out)
+	}
+	pol, _ = out["bot_policies"].(map[string]any)
+	if pol["Googlebot"].(map[string]any)["action"] != "block" || pol["Googlebot"].(map[string]any)["price_multiplier"] != 5.0 || pol["ClaudeBot"].(map[string]any)["price_multiplier"] != 3.0 {
+		t.Fatalf("custom search-engine policy: %v", pol)
+	}
+}
+
 func TestPausePermissions(t *testing.T) {
 	e := newEnv(t, `,"ai_can_apply":true`)
 	if rec, out := e.call("PUT", "/api/settings", aiKey, map[string]any{"paused": true}); rec.Code != 403 {
@@ -740,6 +848,9 @@ func TestAICannotWeakenProtection(t *testing.T) {
 	}
 	if rec, out = e.call("PUT", "/api/settings", aiKey, map[string]any{"bot_policies": map[string]any{"unknown": map[string]any{"action": "free"}}}); rec.Code != 403 {
 		t.Fatalf("AI set free: %d %v", rec.Code, out)
+	}
+	if rec, out = e.call("PUT", "/api/settings", aiKey, map[string]any{"bot_policies": map[string]any{"Googlebot": map[string]any{"action": "free"}}}); rec.Code != 403 || e.gate.Settings().Policies["Googlebot"].Action != "" {
+		t.Fatalf("AI set Googlebot free: %d %v", rec.Code, out)
 	}
 	if rec, out = e.call("PUT", "/api/settings", aiKey, map[string]any{"pow_seconds_per_sat": 1}); rec.Code != 403 {
 		t.Fatalf("AI lowered PoW: %d %v", rec.Code, out)

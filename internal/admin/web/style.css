@@ -54,3 +54,9 @@ table.rules input, table.rules select { margin:0; }
 table.rules input.sats { width:6.5rem; }
 table.rules .actions { white-space:nowrap; width:1%; }
 table.rules .actions button { padding:.2rem .4rem; }
+fieldset.search-engines { border:0; margin:.4rem 0 .6rem; padding:0; }
+fieldset.search-engines legend { font:inherit; font-weight:600; padding:0; }
+fieldset.search-engines .note { margin:.15rem 0 .45rem; }
+fieldset.search-engines .row { display:flex; flex-wrap:wrap; gap:.35rem 1.1rem; }
+fieldset.search-engines label { display:flex; align-items:center; gap:.4rem; color:var(--fg); }
+fieldset.search-engines input { width:auto; margin:0; }
