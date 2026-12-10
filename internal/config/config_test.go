@@ -513,6 +513,37 @@ func TestSSHGateConfig(t *testing.T) {
 	}
 }
 
+func TestMCPRoutesConfig(t *testing.T) {
+	base := `{"origin":"http://o","price_sats":2,"protect":["/x"],"lightning":{"backend":"fake"}`
+	c, err := load(t, base+`}`)
+	if err != nil || len(c.MCPRoutes) != 0 {
+		t.Fatalf("off by default: %+v %v", c.MCPRoutes, err)
+	}
+	c, err = load(t, base+`,"mcp_routes":[{"path":"/mcp","tool_prices":{"demo_premium":21}}]}`)
+	if err != nil || len(c.MCPRoutes) != 1 || c.MCPRoutes[0].MaxBodyBytes != 65536 || c.MCPRoutes[0].ToolPrices["demo_premium"] != 21 {
+		t.Fatalf("valid: %+v %v", c.MCPRoutes, err)
+	}
+	for _, m := range c.MCPRoutes[0].FreeMethods {
+		if m == "tools/call" {
+			t.Fatal("tools/call is free by default")
+		}
+	}
+	if _, err := load(t, base+`,"login_routes":[{"path":"/login","username_field":"u","success":{"status":[200]}}],"mcp_routes":[{"path":"/login"}]}`); err == nil {
+		t.Fatal("mcp route overlapping a login route was accepted")
+	}
+	for _, bad := range []string{
+		`,"mcp_routes":[{"path":"/.spikes402/ssh"}]}`,
+		`,"mcp_routes":[{"path":"/mcp","nope":true}]}`,
+		`,"mcp_routes":[{"path":"/MCP"}]}`,
+		`,"mcp_routes":[{"path":"/mcp","tool_prices":{"x":0}}]}`,
+		`,"mcp_routes":[{"path":"/a"},{"path":"/a"}]}`,
+	} {
+		if _, err := load(t, base+bad); err == nil {
+			t.Errorf("accepted: %s", bad)
+		}
+	}
+}
+
 func TestPausedPoWDifficulty(t *testing.T) {
 	base := `{"origin":"http://o","price_sats":2,"protect":["/x"],"lightning":{"backend":"fake"}`
 	if c, err := load(t, base+`}`); err != nil || c.PausedPoWDifficulty != 0 {

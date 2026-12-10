@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Choffolo/spikes402/pow"
 	"github.com/Choffolo/spikes402/webbotauth"
@@ -54,7 +55,17 @@ type Client struct {
 	Signer    *webbotauth.Signer
 	UserAgent string
 
+	// MaxSatsPerCall and MaxSessionSats cap Lightning payments. A limit of
+	// 0 is off. When either is set, the invoice amount is checked before
+	// Pay and a missing or unreadable amount is refused. The MCP client
+	// sets both and will not pay without them.
+	MaxSatsPerCall int64
+	MaxSessionSats int64
+
 	Logf func(format string, args ...any)
+
+	payMu    sync.Mutex
+	spentSat int64
 }
 
 // Challenge is one parsed WWW-Authenticate challenge.
@@ -143,9 +154,18 @@ func (c *Client) answer(ctx context.Context, challenges []Challenge) (string, er
 		if c.Payer == nil {
 			return "", errors.New("no Payer configured")
 		}
-		c.logf("402: paying invoice %s", ch.Params["invoice"])
+		sats, err := c.reservePay(ch.Params["invoice"])
+		if err != nil {
+			return "", err
+		}
+		if sats > 0 {
+			c.logf("402: paying invoice of %d sats", sats)
+		} else {
+			c.logf("402: paying invoice")
+		}
 		preimage, err := c.Payer.Pay(ctx, ch.Params["invoice"])
 		if err != nil {
+			c.releasePay(sats)
 			return "", fmt.Errorf("payment failed: %w", err)
 		}
 		c.logf("402: paid")

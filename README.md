@@ -125,6 +125,7 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `login_price` | Let a login attempt be paid for over Lightning instead of worked for: `{"base_sats": 10, "max_sats": 640}`. The price doubles with each level, up to `max_sats` (default 64 × `base_sats`); a route's own `price` overrides it. See [Paying instead](#login-protection). Config file only | off |
 | `login_invoice_limits` | Caps on login invoices: `account_network_open` and `account_network_per_minute` (one account from one /24 or /48), `network_per_minute`, `per_minute`, `open`. Beyond any of them, no invoice: proof-of-work only. Config file only | `2, 6, 20, 60, 500` |
 | `ssh_gate` | SSH knock-to-allow (option A). **Off until set.** After a valid Argon2id proof or a Lightning payment, a host helper adds the client IP to an nftables set for a short time; SSH keys are still required. Fail closed. See [SSH gating](#ssh-gating). Config file only | off |
+| `mcp_routes` | Streamable HTTP MCP endpoints. One gated JSON-RPC call (for example `tools/call`) costs one payment or one proof-of-work, bound to that call. See [MCP routes](#mcp-routes-streamable-http). Config file only | `[]` |
 | `protect` | Path patterns that require payment. `"/premium/**"` = everything under `/premium`; other patterns use [glob syntax](https://pkg.go.dev/path#Match), e.g. `"/*.pdf"`. See [Path matching](#path-matching) | required |
 | `protect_case_sensitive` | Match `protect` patterns with exact letter case. Off by default, because many websites serve `/Premium` like `/premium` | `false` |
 | `pow_seconds_per_sat` | How much work replaces one sat: seconds of one CPU core (see [Proof-of-work pricing](#proof-of-work-pricing)). Values below 1 are refused unless `unsafe_allow_dangerous_config` is set. Example configs use `5` with `price_sats: 2`, which is the same puzzle as 1 sat at this default | `10` |
@@ -1286,11 +1287,84 @@ strict CSP, polls once a second only while the tab is visible, and respects
 
 The delay is there so nobody can watch their own requests land in real time.
 
+## MCP routes (Streamable HTTP)
+
+Off until you list an endpoint. This is a wall in front of an MCP server
+your site already runs. It is not the [admin MCP](#ai-admin-mcp), which
+is a separate program that talks to Spikes402 itself.
+
+One request, one call. A token bought for a cheap tool does not unlock an
+expensive one. The token is bound to `POST /mcp | tools/call | name` (the
+path you configured, the JSON-RPC method, and `params.name`). Web, login
+and SSH tokens are unchanged.
+
+```json
+"mcp_routes": [{
+  "path": "/mcp",
+  "tool_prices": { "demo_premium": 21 }
+}]
+```
+
+| Field | Meaning | Default |
+|---|---|---|
+| `path` | Exact path, in the same canonical form as a login route. At most 20. Must not overlap a login route or anything under `/.spikes402/` (the ssh_gate pages) | required |
+| `free_methods` | JSON-RPC methods that are forwarded with no invoice. A `name/*` entry matches that prefix. Replaces the default list; an empty list gates every call | `initialize`, `notifications/*`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list` |
+| `tool_prices` | Sats for `tools/call` by `params.name`. An unlisted tool uses `price_sats` | `{}` |
+| `max_body_bytes` | How much of a POST body is inspected | `65536` (at most 1 MiB) |
+
+Anything not proved to be one free method is gated, at the **highest** of
+`price_sats` and `tool_prices`: a JSON-RPC batch (`[…]`), a body larger
+than `max_body_bytes`, a non-identity `Content-Encoding`, malformed JSON,
+duplicate `method` / `params` / `params.name`, or trailing bytes. The
+body is still forwarded whole after a valid proof (`io.MultiReader`); it
+is never truncated. Free methods still count against
+`challenges_per_minute` and never create an invoice. The usual invoice
+caps apply to gated calls.
+
+`GET`, `HEAD`, `OPTIONS` and `DELETE` with no body are session plumbing
+(the SSE listen and session close). They are rate-limited and not
+invoiced. A path under the route (`/mcp/x`, `/mcp.json`) is `405`.
+
+On an MCP route the 402 is always JSON, with `WWW-Authenticate` (`L402`
+and `PoW`) and `Cache-Control: no-store`. `Authorization: Bearer …` is
+passed through to your MCP server. Send the Spikes402 proof in
+`Spikes402-Authorization` (or in `Authorization` as `L402` / `PoW` when
+you are not also sending a bearer token). The proxy clears the response
+write deadline on these routes so a long-lived SSE stream is not cut by
+`write_timeout_seconds`.
+
+`bin/demo-origin` serves a small read-only `/mcp` (`initialize`, `ping`,
+`tools/list`, `demo_echo`, `demo_premium`) with no network calls, so a
+site can put that path behind the wall.
+
+**Local client.** Standard MCP clients speak stdio. `spikes402-mcp-client`
+is that bridge. It does not hold keys. In pay mode it refuses to pay
+unless both caps are set, and it checks the invoice amount against them
+before paying:
+
+```sh
+bin/spikes402-mcp-client -upstream http://127.0.0.1:8402/mcp -mode pow
+bin/spikes402-mcp-client -upstream https://example.com/mcp -mode pay \
+  -max-sats 50 -max-session-sats 500 -pay-command /usr/local/bin/pay-invoice
+```
+
+`-pay-command` reads the BOLT11 invoice on stdin and prints the preimage
+hex on stdout. `-fake-pay-url` is only for the development fake backend.
+`SPIKES402_MCP_BEARER`, when set, is sent as `Authorization: Bearer`.
+The proxy keeps `Mcp-Session-Id` and copies SSE `data` lines to stdout.
+
+```json
+{"mcpServers": {"demo": {"command": "/path/to/bin/spikes402-mcp-client",
+  "args": ["-upstream", "https://example.com/mcp", "-mode", "pow"]}}}
+```
+
 ## AI admin (MCP)
 
 `bin/spikes402-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
 server (stdio) that lets an AI assistant (Claude Desktop, Cursor, …) watch the
-proxy and suggest changes. Give it its **own key**, `admin.ai_key`:
+proxy and suggest changes. It is not [`spikes402-mcp-client`](#mcp-routes-streamable-http),
+which is the bridge a visitor runs to reach an MCP server you have put behind
+the wall. Give the admin server its **own key**, `admin.ai_key`:
 
 ```json
 {"mcpServers": {"spikes402": {"command": "/path/to/bin/spikes402-mcp",
@@ -1418,6 +1492,10 @@ resp, err := c.Get(ctx, "https://example.com/premium/article")
 Paying needs a `client.Payer` (your wallet). Only a fake payer exists so far.
 The client solves both `sha256d` and `argon2id` puzzles and refuses ones
 that are too hard (`MaxDifficulty`, `MaxArgonDifficulty`, `MaxArgonMemoryMiB`).
+`Client.Post` repeats a POST body after a 402 and sends the proof in
+`Spikes402-Authorization`. Set `MaxSatsPerCall` and `MaxSessionSats` before
+using it to pay: the invoice amount is checked first, and a missing amount
+is refused.
 
 **Waiting for an external payment.** If you pay the invoice with a wallet
 that does not give you the preimage in the same process, poll the claim
@@ -1513,7 +1591,8 @@ bin/spikes-bot -sign -serve-directory 127.0.0.1:8403 http://localhost:8402/premi
 - More security limits are listed in [SECURITY.md](SECURITY.md).
 - The proof-of-work price is an estimate (see above), not a market price.
 - If the site itself uses the `Authorization` header on protected paths,
-  it will conflict with Spikes402.
+  it will conflict with Spikes402. MCP routes are the exception: a bearer
+  token is forwarded, and the proof is sent in `Spikes402-Authorization`.
 - No real wallet in the example bot; no LND backend.
 - Bot identification is best effort: IP lists and reverse DNS only show that
   a request came from the operator's network, and anyone can stay
@@ -1537,6 +1616,11 @@ bin/spikes-bot -sign -serve-directory 127.0.0.1:8403 http://localhost:8402/premi
   a head start. Multipart login forms are refused (fail-closed, see
   [Login protection](#login-protection)).
 - Not yet reviewed by Lightning security experts.
+- MCP routes charge per call, not with the short web pass. A body the proxy
+  cannot read is priced at the highest configured tool price. Free discovery
+  shares `challenges_per_minute` with 402 answers. `spikes402-mcp-client`
+  does not hold keys; pay mode will not pay without `-max-sats` and
+  `-max-session-sats`.
 
 ## Development
 
@@ -1548,8 +1632,9 @@ A CycloneDX SBOM and an OpenVEX document are generated in CI; see
 [Software bill of materials and VEX](SECURITY.md#software-bill-of-materials-and-vex).
 
 Layout: `cmd/spikes402` (proxy), `cmd/spikes-bot` (example bot),
-`cmd/demo-origin` (test website), `internal/gate` (402 logic),
-`cmd/spikes402-mcp` (AI admin), `internal/admin` (dashboard, siege monitor,
+`cmd/demo-origin` (test website, including `/mcp`), `internal/gate` (402 logic),
+`cmd/spikes402-mcp` (AI admin), `cmd/spikes402-mcp-client` (stdio bridge to a
+protected MCP server), `internal/admin` (dashboard, siege monitor,
 withdrawals), `internal/mcp`, `internal/lightning` (fake + phoenixd),
 `internal/config`, `internal/botid`
 (bot classification), `internal/sfv` (structured header parsing), `webbotauth`

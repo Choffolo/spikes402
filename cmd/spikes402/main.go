@@ -118,6 +118,9 @@ func main() {
 		}
 		log.Printf("SSH gating on, allow %ds, fail closed", cfg.SSHGate.AllowSeconds)
 	}
+	if n := len(cfg.MCPRoutes); n > 0 {
+		log.Printf("MCP pay-or-PoW on %d route(s)", n)
+	}
 
 	if cfg.Drover.Enabled() {
 		c, err := drover.OpenClient(*cfg.Drover, cfg.StateDir)
@@ -229,6 +232,8 @@ func main() {
 
 		SSHGate:  cfg.SSHGate,
 		SSHState: sshState,
+
+		MCPRoutes: cfg.MCPRoutes,
 	})
 	mux.Handle("/", g)
 	if droverClient != nil {

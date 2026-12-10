@@ -123,6 +123,11 @@ type Options struct {
 	SSHGate  *SSHGate
 	SSHState *LoginState
 	SSHAllow func(ip string, seconds int) error
+
+	// MCPRoutes are Streamable HTTP MCP endpoints (see mcp.go). A listed
+	// path is gated even when it is not in Protect. Validate with
+	// CheckMCPRoutes. Empty means the feature is off.
+	MCPRoutes []MCPRoute
 }
 
 // PriceRule maps a path pattern (same syntax as Protect) to a price.
@@ -288,7 +293,9 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	set := g.live.Load()         // one consistent snapshot for this request
 	// Refuse paths like "/free/../paid" or "/free%2f..%2fpaid": the origin
 	// could normalise them into a protected path we did not recognise.
-	if why := checkPath(r.URL, func(p string) bool { return g.protected(p, set) || g.priced(p, set) }, func(p string) bool { return len(g.nearLoginRoutes(p)) > 0 }); why != "" {
+	if why := checkPath(r.URL, func(p string) bool { return g.protected(p, set) || g.priced(p, set) }, func(p string) bool {
+		return len(g.nearLoginRoutes(p)) > 0 || len(g.nearMCPRoutes(p)) > 0
+	}); why != "" {
 		http.Error(w, "bad path: "+why, http.StatusBadRequest)
 		return
 	}
@@ -301,6 +308,14 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(noStore(w), "not allowed on a login route", http.StatusMethodNotAllowed)
 			return
 		}
+	}
+	if near := g.nearMCPRoutes(r.URL.Path); len(near) > 0 {
+		if route := g.mcpRoute(r.URL.Path); route != nil {
+			g.serveMCP(w, r, route, set, session)
+			return
+		}
+		http.Error(noStore(w), "not allowed on an MCP route", http.StatusMethodNotAllowed)
+		return
 	}
 	if !g.protected(r.URL.Path, set) {
 		g.opt.Next.ServeHTTP(w, r)
@@ -565,7 +580,14 @@ func (g *Gate) pathPrice(p string, set *Settings) int64 {
 // anything, so binding to it would let them mint or redeem a token for a
 // host they chose. Use a configured public host if a site ever needs
 // host-specific tokens.
+//
+// MCP routes set mcpCtxResource instead ("POST /mcp | tools/call | name")
+// so a token for one tool cannot unlock another. Login and SSH tokens do
+// not use this function.
 func resource(r *http.Request) string {
+	if s, ok := r.Context().Value(mcpCtxResource).(string); ok && s != "" {
+		return s
+	}
 	return r.Method + " " + r.URL.RequestURI()
 }
 
@@ -786,7 +808,11 @@ func (g *Gate) challenge(w http.ResponseWriter, r *http.Request, set *Settings, 
 	if ok, wait := g.limiter.allow(g.client(r), g.clientCoarse(r), now); !ok {
 		g.observe(r, class, OutcomeRateLimited, 0)
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		if mcpJSONChallenge(r) {
+			writeMCPError(w, http.StatusTooManyRequests, "too many requests")
+		} else {
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+		}
 		return
 	}
 	g.challenges.Add(1)
@@ -807,7 +833,11 @@ func (g *Gate) challenge(w http.ResponseWriter, r *http.Request, set *Settings, 
 			p, ttl, powOnly = pausedParams(set, p), PausedChallengeTTL, true
 		}
 		if o, err = g.newOffer(r, now, key, p, price, powOnly, ttl); err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			if mcpJSONChallenge(r) {
+				writeMCPError(w, http.StatusInternalServerError, "internal error")
+			} else {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+			}
 			return
 		}
 	}
@@ -893,19 +923,39 @@ func (g *Gate) writeChallenge(w http.ResponseWriter, r *http.Request, o offer, p
 		powHeader = fmt.Sprintf(`PoW challenge=%q, difficulty="%d", algorithm="argon2id", memory-mib="%d"`, o.token, o.pow.Difficulty, o.pow.MemoryMiB)
 	}
 
-	body.Preview = g.preview.get(r)
+	jsonOnly := mcpJSONChallenge(r)
+	if !jsonOnly {
+		body.Preview = g.preview.get(r)
+	}
 	h := w.Header()
 	if o.invoice != "" {
 		h.Add("WWW-Authenticate", fmt.Sprintf(`L402 macaroon=%q, invoice=%q`, o.token, o.invoice))
+		usage := `pay the invoice, then send "Authorization: L402 <token>:<preimage hex>". To learn that an external wallet paid, GET ` + ClaimPath + ` with "Authorization: Bearer <token>"; when paid, the body contains the preimage.`
+		if jsonOnly {
+			usage = `pay the invoice, then send "Spikes402-Authorization: L402 <token>:<preimage hex>" (or "Authorization: L402 ..." when Authorization is not a Bearer token)`
+		}
 		body.L402 = &l402Offer{
 			Token:   o.token,
 			Invoice: o.invoice,
-			Usage:   `pay the invoice, then send "Authorization: L402 <token>:<preimage hex>". To learn that an external wallet paid, GET ` + ClaimPath + ` with "Authorization: Bearer <token>"; when paid, the body contains the preimage.`,
+			Usage:   usage,
 			Claim:   ClaimPath,
 		}
 	}
 	h.Add("WWW-Authenticate", powHeader)
 	h.Set("Cache-Control", protectedCacheControl)
+	if jsonOnly {
+		body.PoW.Usage = `find nonce so that SHA256(SHA256(challenge + ":" + nonce)) has "difficulty" leading zero bits, then send "Spikes402-Authorization: PoW <challenge>:<nonce>" (or "Authorization: PoW ..." when Authorization is not a Bearer token)`
+		if o.pow.Algorithm == pow.Argon2id {
+			body.PoW.Usage = `find nonce so that Argon2id(password = challenge + ":" + nonce, salt = "spikes402-pow-v1", time = 1, memory = memory_mib MiB, threads = 1, 32 bytes) has "difficulty" leading zero bits, then send "Spikes402-Authorization: PoW <challenge>:<nonce>" (or "Authorization: PoW ..." when Authorization is not a Bearer token)`
+		}
+		h.Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPaymentRequired)
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		enc.Encode(body)
+		return
+	}
 
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
 		h.Set("Content-Type", "text/html; charset=utf-8")
