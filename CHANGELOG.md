@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **MCP routes.** `mcp_routes` gates a Streamable HTTP endpoint one JSON-RPC
+  call at a time. Discovery methods stay free and still count against
+  `challenges_per_minute`; they never create an invoice. `tools/call` and
+  anything else need one payment or one proof-of-work bound to that method
+  and tool. A batch, or a body the proxy cannot read, costs the highest
+  configured price. `spikes402-mcp-client` is a local stdio bridge (not the
+  admin server). `demo-origin` serves a small read-only `/mcp`.
+
 ## 0.6.0
 
 - The wall knows its own version: release images are built with the tag

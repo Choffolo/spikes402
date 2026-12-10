@@ -61,6 +61,7 @@ type Config struct {
 	LoginPrice           *gate.LoginPrice        `json:"login_price,omitempty"`                     // paying instead of the login proof-of-work (routes may override)
 	LoginInvoiceLimits   gate.LoginInvoiceLimits `json:"login_invoice_limits,omitempty"`            // invoices for login payments; 0: default
 	SSHGate              *gate.SSHGate           `json:"ssh_gate,omitempty"`                        // SSH knock-to-allow; off until set, see contrib/ssh-gating
+	MCPRoutes            []gate.MCPRoute         `json:"mcp_routes,omitempty"`                      // Streamable HTTP MCP endpoints; one payment or proof per gated call
 	PowSecondsPerSat     float64                 `json:"pow_seconds_per_sat"`                       // CPU-core seconds of work per sat, default 10
 	PowDifficulty        int                     `json:"pow_difficulty"`                            // 0 = derived from price and pow_seconds_per_sat
 	PowAlgorithm         string                  `json:"pow_algorithm"`                             // "sha256d" (default) or "argon2id"
@@ -393,6 +394,9 @@ func (c *Config) complete() error {
 		return err
 	}
 	if err := gate.CheckSSHGate(c.SSHGate); err != nil {
+		return err
+	}
+	if err := gate.CheckMCPRoutes(c.MCPRoutes, c.LoginRoutes); err != nil {
 		return err
 	}
 	if err := c.Drover.Validate(); err != nil {
