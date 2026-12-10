@@ -1194,8 +1194,10 @@ Everything else sits behind the discreet **Settings** link:
 - the few **webmaster settings** that can change while running: `price_sats`,
   `prices` (per-path rules; first match wins), `protect`, `pow_seconds_per_sat`,
   `challenges_per_minute`, `bot_policies` (the four visitor classes as
-  dropdowns), `paused`, `paused_pow_difficulty` and `autopilot`. They are validated like the config file, apply
-  immediately, and are saved under `state_dir` as `config.overrides.json`.
+  dropdowns, plus free-pass checkboxes for verified Googlebot, Bingbot,
+  DuckDuckBot and Applebot), `paused`, `paused_pow_difficulty` and
+  `autopilot`. They are validated like the config file, apply immediately,
+  and are saved under `state_dir` as `config.overrides.json`.
   `config.json` itself is never rewritten. The change is validated, then
   the overrides file is written atomically (mode `0600`), and only then
   published to the running proxy: a change that fails validation or cannot

@@ -80,7 +80,7 @@
       <p><button type="button" id="f-price-add">Add a rule</button></p>
       <label>Proof-of-work seconds per sat <input id="f-sps" type="number" min="0.001" max="3600" step="any"></label>
       <label>402 answers per visitor per minute <input id="f-cpm" type="number" min="1" max="100000"></label>
-      <p class="note">Bot policies for the four visitor classes. Named-bot rules in the config file are left alone. Pay is the default.</p>
+      <p class="note">Bot policies for the four visitor classes. Pay is the default. Named-bot rules other than the search engines below are left alone.</p>
       <table id="policy-rules" class="rules">
         <thead><tr><th>Class</th><th>Action</th></tr></thead>
         <tbody>
@@ -90,6 +90,16 @@
           <tr><td>Verified (signed)</td><td><select id="pol-verified-signed"></select></td></tr>
         </tbody>
       </table>
+      <fieldset class="search-engines">
+        <legend>Search engines</legend>
+        <p class="note">Only a verified crawler passes free (official IP ranges and reverse DNS). An impostor never does.</p>
+        <div class="row">
+          <label><input id="se-Googlebot" type="checkbox"> Googlebot</label>
+          <label><input id="se-Bingbot" type="checkbox"> Bingbot</label>
+          <label><input id="se-DuckDuckBot" type="checkbox"> DuckDuckBot</label>
+          <label><input id="se-Applebot" type="checkbox"> Applebot</label>
+        </div>
+      </fieldset>
       <button type="submit">Apply</button>
       <p id="set-msg" class="msg"></p>
     </form>
