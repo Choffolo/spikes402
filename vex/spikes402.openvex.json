@@ -3,7 +3,7 @@
   "@id": "https://github.com/Choffolo/spikes402/blob/main/vex/spikes402.openvex.json",
   "author": "Spikes402 maintainers",
   "role": "document_creator",
-  "timestamp": "2026-11-21T19:00:00.000Z",
+  "timestamp": "2026-12-10T22:05:00.000Z",
   "version": 1,
   "tooling": "manual",
   "statements": [
@@ -58,6 +58,20 @@
       "status": "not_affected",
       "justification": "vulnerable_code_not_present",
       "impact_statement": "DLA-4867-1 ships a newer timezone database (2026f), not a vulnerability in tzdata. It does not affect payment, TLS, or access control."
+    },
+    {
+      "vulnerability": {
+        "name": "GO-2026-7039",
+        "aliases": ["CVE-2026-97049"]
+      },
+      "products": [
+        {
+          "@id": "pkg:golang/stdlib@1.27.4"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "GO-2026-7039 is in mime/multipart (Part.FileName, Part.FormName, Reader.ReadForm) in Go before 1.27.5. The image scan matches the stdlib version only. govulncheck v1.10.0, the reachable-call check, reports no finding. Login, MCP, and SSH routes do not parse a visitor body as multipart: a multipart login is refused before it is read as a form."
     }
   ]
 }
