@@ -59,6 +59,9 @@ cosign verify ghcr.io/choffolo/spikes402:v0.8.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
+CI signs images with cosign v3, which writes the new bundle format by
+default. If you verify with cosign v2, pass `--new-bundle-format` as well.
+
 
 1. Copy the example config and edit the `origin` (the site you are
    protecting). Leave passwords out of the file; they come from the
