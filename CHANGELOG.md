@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Security.** The MCP gate treats a JSON-RPC body as a free discovery
+  call only when every top-level key is exactly `jsonrpc`, `id`, `method`,
+  or `params`, and each key appears at most once. A repeated key, a
+  different spelling of one of those keys, or any other key is not free:
+  it is charged the highest price on the route, the same as a body the
+  proxy will not trust. A tool name that matches a configured tool only
+  by case or by surrounding whitespace is charged that tool's price, and
+  the token is bound to the configured name.
+
 ## 0.8.0
 
 - A signed Drover config applies `bot_policies` and `mcp` settings

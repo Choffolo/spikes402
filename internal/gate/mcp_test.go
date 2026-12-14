@@ -233,6 +233,223 @@ func TestMCPBearerPassthrough(t *testing.T) {
 	}
 }
 
+func TestLookupToolFold(t *testing.T) {
+	route := &MCPRoute{ToolPrices: map[string]int{
+		"echo": 1, "ECHO": 40, "Aa": 5, "aA": 5, "premium": 50,
+	}}
+	cases := []struct {
+		in, canon string
+		price     int64
+		ok        bool
+	}{
+		{"echo", "echo", 1, true},
+		{"ECHO", "ECHO", 40, true},
+		{"Echo", "ECHO", 40, true},
+		{" echo", "ECHO", 40, true},
+		{"\techo", "ECHO", 40, true},
+		{"Aa", "Aa", 5, true},
+		{"AA", "Aa", 5, true},
+		{"premium", "premium", 50, true},
+		{" other", " other", 0, false},
+	}
+	for _, c := range cases {
+		canon, price, ok := route.lookupTool(c.in)
+		if canon != c.canon || price != c.price || ok != c.ok {
+			t.Errorf("%q: got %q %d %v", c.in, canon, price, ok)
+		}
+	}
+}
+
+func TestMCPAmbiguousJSONNotFree(t *testing.T) {
+	f := newMCPFixture(t, 0, []MCPRoute{demoRoute()})
+	// encoding/json folds object keys and keeps the last duplicate. None
+	// of these may take the free path or the cheaper tool's price.
+	const opaque = "POST /mcp |  | "
+	const batch = "POST /mcp | batch | "
+	cases := []struct {
+		name, body, res string
+		price           int64
+	}{
+		{"method then Method", `{"jsonrpc":"2.0","id":1,"method":"tools/list","Method":"tools/call","params":{"name":"premium"}}`, opaque, 50},
+		{"Method then method", `{"jsonrpc":"2.0","id":1,"Method":"tools/call","method":"tools/list","params":{"name":"premium"}}`, opaque, 50},
+		{"Method alone", `{"jsonrpc":"2.0","id":1,"Method":"tools/list"}`, opaque, 50},
+		{"METHOD alone", `{"jsonrpc":"2.0","id":1,"METHOD":"initialize"}`, opaque, 50},
+		{"JSONRPC case", `{"JSONRPC":"2.0","id":1,"method":"ping"}`, opaque, 50},
+		{"unknown key", `{"jsonrpc":"2.0","id":1,"method":"tools/list","extra":true}`, opaque, 50},
+		{"duplicate params", `{"method":"tools/list","params":{},"params":{"name":"premium"}}`, opaque, 50},
+		{"params then PARAMS", `{"method":"tools/call","params":{"name":"cheap"},"PARAMS":{"name":"premium"}}`, opaque, 50},
+		{"PARAMS then params", `{"method":"tools/call","PARAMS":{"name":"premium"},"params":{"name":"cheap"}}`, opaque, 50},
+		{"duplicate id", `{"method":"initialize","id":1,"id":2}`, opaque, 50},
+		{"duplicate jsonrpc", `{"jsonrpc":"2.0","jsonrpc":"2.0","method":"ping"}`, opaque, 50},
+		{"name then Name", `{"method":"tools/call","params":{"name":"cheap","Name":"premium"}}`, opaque, 50},
+		{"Name then name", `{"method":"tools/call","params":{"Name":"premium","name":"cheap"}}`, opaque, 50},
+		{"NAME and Name", `{"method":"tools/call","params":{"NAME":"premium","Name":"cheap"}}`, opaque, 50},
+		{"name escape duplicate", `{"method":"tools/call","params":{"name":"cheap","\u006eame":"premium"}}`, opaque, 50},
+		{"duplicate arguments", `{"method":"tools/call","params":{"name":"cheap","arguments":{},"Arguments":{"x":1}}}`, opaque, 50},
+		{"arguments twice", `{"method":"tools/call","params":{"name":"cheap","arguments":{"a":1},"arguments":{"a":2}}}`, opaque, 50},
+		{"free method dup name", `{"method":"initialize","params":{"name":"cheap","name":"premium"}}`, opaque, 50},
+		{"batch of free and call", `[{"method":"initialize"},{"method":"tools/call","params":{"name":"premium"}}]`, batch, 50},
+		{"Name only on call", `{"method":"tools/call","params":{"Name":"cheap"}}`, "POST /mcp | tools/call | ", 50},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before := f.hits.Load()
+			got := must402(t, f.post("/mcp", c.body, nil))
+			if got.PriceSats != c.price || got.Resource != c.res {
+				t.Fatalf("price %d resource %q", got.PriceSats, got.Resource)
+			}
+			if f.hits.Load() != before {
+				t.Fatal("reached origin")
+			}
+		})
+	}
+}
+
+func TestMCPToolNameVariants(t *testing.T) {
+	f := newMCPFixture(t, 0, []MCPRoute{demoRoute()})
+	cases := []struct {
+		name, body, res string
+		price           int64
+	}{
+		{"exact cheap", rpcCall("tools/call", "cheap"), "POST /mcp | tools/call | cheap", 1},
+		{"exact premium", rpcCall("tools/call", "premium"), "POST /mcp | tools/call | premium", 50},
+		{"upper", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"PREMIUM"}}`, "POST /mcp | tools/call | premium", 50},
+		{"mixed", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"Premium"}}`, "POST /mcp | tools/call | premium", 50},
+		{"cheap upper", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"CHEAP"}}`, "POST /mcp | tools/call | cheap", 1},
+		{"lead space", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":" premium"}}`, "POST /mcp | tools/call | premium", 50},
+		{"trail space", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"premium "}}`, "POST /mcp | tools/call | premium", 50},
+		{"both space", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":" premium "}}`, "POST /mcp | tools/call | premium", 50},
+		{"space and case", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":" CHEAP "}}`, "POST /mcp | tools/call | cheap", 1},
+		{"tab", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"\tcheap"}}`, "POST /mcp | tools/call | cheap", 1},
+		{"nbsp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"\u00a0premium"}}`, "POST /mcp | tools/call | premium", 50},
+		{"unlisted", rpcCall("tools/call", "other"), "POST /mcp | tools/call | other", 10},
+		{"unlisted space", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":" other"}}`, "POST /mcp | tools/call |  other", 10},
+		{"with arguments", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cheap","arguments":{"text":"hi"},"_meta":{"p":true}}}`, "POST /mcp | tools/call | cheap", 1},
+		{"Arguments case", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cheap","Arguments":{"x":1}}}`, "POST /mcp | tools/call | cheap", 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := must402(t, f.post("/mcp", c.body, nil))
+			if got.PriceSats != c.price || got.Resource != c.res {
+				t.Fatalf("price %d resource %q", got.PriceSats, got.Resource)
+			}
+		})
+	}
+
+	// A token for one configured tool does not open another, including
+	// a case or whitespace variant of the other. A variant is bound to
+	// the configured name, so it spends and accepts that tool's token.
+	cheap := must402(t, f.post("/mcp", rpcCall("tools/call", "cheap"), nil))
+	cheapProof := solve(t, cheap)
+	rec := f.post("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"PREMIUM"}}`, map[string]string{"Authorization": cheapProof})
+	got := must402(t, rec)
+	if !strings.Contains(got.Problem, "different resource") || f.hits.Load() != 0 {
+		t.Fatalf("cheap on PREMIUM: %s hits %d", got.Problem, f.hits.Load())
+	}
+	upperCheap := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"CHEAP"}}`
+	rec = f.post("/mcp", upperCheap, map[string]string{"Authorization": cheapProof})
+	if rec.Code != http.StatusOK || f.hits.Load() != 1 || f.seen[0].body != upperCheap {
+		t.Fatalf("cheap token on CHEAP: %d %+v", rec.Code, f.seen)
+	}
+
+	spaced := must402(t, f.post("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":" premium"}}`, nil))
+	if spaced.PriceSats != 50 || spaced.Resource != "POST /mcp | tools/call | premium" {
+		t.Fatalf("spaced: %+v", spaced)
+	}
+	proof := solve(t, spaced)
+	exact := rpcCall("tools/call", "premium")
+	rec = f.post("/mcp", exact, map[string]string{"Authorization": proof})
+	if rec.Code != http.StatusOK || f.seen[len(f.seen)-1].body != exact {
+		t.Fatalf("spaced token on exact: %d %+v", rec.Code, f.seen)
+	}
+	// A premium token must not open an ambiguous body. That mismatch does
+	// not burn it, so the same token still opens the exact premium call.
+	prem := must402(t, f.post("/mcp", exact, nil))
+	premProof := solve(t, prem)
+	smuggle := `{"jsonrpc":"2.0","id":1,"method":"tools/list","Method":"tools/call","params":{"name":"premium"}}`
+	rec = f.post("/mcp", smuggle, map[string]string{"Authorization": premProof})
+	got = must402(t, rec)
+	if !strings.Contains(got.Problem, "different resource") {
+		t.Fatalf("premium token on ambiguous body: %s", got.Problem)
+	}
+	rec = f.post("/mcp", exact, map[string]string{"Authorization": premProof})
+	if rec.Code != http.StatusOK || f.seen[len(f.seen)-1].body != exact {
+		t.Fatalf("premium token retry: %d %+v", rec.Code, f.seen)
+	}
+
+	// Paying the ceiling for an ambiguous body forwards the original bytes.
+	ch := must402(t, f.post("/mcp", smuggle, nil))
+	if ch.PriceSats != 50 || ch.Resource != "POST /mcp |  | " {
+		t.Fatalf("opaque challenge: %+v", ch)
+	}
+	before := f.hits.Load()
+	rec = f.post("/mcp", smuggle, map[string]string{"Authorization": solve(t, ch)})
+	if rec.Code != http.StatusOK || f.hits.Load() != before+1 || f.seen[len(f.seen)-1].body != smuggle {
+		t.Fatalf("opaque forward: %d %+v", rec.Code, f.seen)
+	}
+}
+
+func TestMCPToolFoldSiblings(t *testing.T) {
+	route := demoRoute()
+	route.ToolPrices = map[string]int{"echo": 1, "ECHO": 40, "premium": 50}
+	f := newMCPFixture(t, 0, []MCPRoute{route})
+	exact := must402(t, f.post("/mcp", rpcCall("tools/call", "echo"), nil))
+	if exact.PriceSats != 1 || exact.Resource != "POST /mcp | tools/call | echo" {
+		t.Fatalf("exact echo: %+v", exact)
+	}
+	variant := must402(t, f.post("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"Echo"}}`, nil))
+	if variant.PriceSats != 40 || variant.Resource != "POST /mcp | tools/call | ECHO" {
+		t.Fatalf("Echo: %+v", variant)
+	}
+	proof := solve(t, exact)
+	rec := f.post("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"Echo"}}`, map[string]string{"Authorization": proof})
+	got := must402(t, rec)
+	if !strings.Contains(got.Problem, "different resource") || f.hits.Load() != 0 {
+		t.Fatalf("echo token on Echo: %s hits %d", got.Problem, f.hits.Load())
+	}
+	rec = f.post("/mcp", rpcCall("tools/call", "echo"), map[string]string{"Authorization": proof})
+	if rec.Code != http.StatusOK || f.hits.Load() != 1 {
+		t.Fatalf("echo token retry: %d hits %d", rec.Code, f.hits.Load())
+	}
+}
+
+func TestMCPExactKeysStillWork(t *testing.T) {
+	f := newMCPFixture(t, 0, []MCPRoute{demoRoute()})
+	free := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize"}`,
+		`{"id":1,"method":"ping"}`,
+		"{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/list\"\n}",
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"cursor":"abc"}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"clientInfo":{"name":"c","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":1,"method":"resources/list"}`,
+		`{"jsonrpc":"2.0","id":1,"method":"resources/templates/list"}`,
+		`{"jsonrpc":"2.0","id":1,"method":"prompts/list"}`,
+		`{"method":"ping","params":{"_meta":1,"_meta":2}}`,
+	}
+	for _, body := range free {
+		rec := f.post("/mcp", body, nil)
+		if rec.Code != http.StatusOK || rec.Body.String() != "from-origin" {
+			t.Fatalf("free %s: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if f.ln.n.Load() != 0 {
+		t.Fatalf("free discovery created %d invoices", f.ln.n.Load())
+	}
+	reordered := `{"params":{"name":"cheap","arguments":{"text":"hi"}},"id":1,"method":"tools/call","jsonrpc":"2.0"}`
+	got := must402(t, f.post("/mcp", reordered, nil))
+	if got.PriceSats != 1 || got.Resource != "POST /mcp | tools/call | cheap" {
+		t.Fatalf("reordered: %+v", got)
+	}
+	read := must402(t, f.post("/mcp", rpcCall("resources/read", ""), nil))
+	if read.PriceSats != 10 || read.Resource != "POST /mcp | resources/read | " {
+		t.Fatalf("resources/read: %+v", read)
+	}
+	if f.hits.Load() != int32(len(free)) {
+		t.Fatalf("origin hits %d", f.hits.Load())
+	}
+}
+
 func TestMCPBatchAndOpaque(t *testing.T) {
 	f := newMCPFixture(t, 0, []MCPRoute{demoRoute()})
 	cases := []struct {

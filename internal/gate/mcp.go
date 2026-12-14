@@ -22,8 +22,10 @@ import (
 // MCP routes are Streamable HTTP (JSON-RPC) endpoints. One gated call
 // costs one payment or one proof-of-work, bound to that call, so a token
 // bought for a cheap tool cannot unlock an expensive one. Discovery
-// methods stay free and still count against the per-client rate limit;
-// they never create an invoice.
+// methods stay free only for a JSON-RPC object whose keys are exactly
+// the usual lowercase members, each once. A body a case-insensitive
+// parser could read differently is never free. Free calls still count
+// against the per-client rate limit; they never create an invoice.
 //
 // Web, login and SSH tokens are unchanged. Only requests on an MCP route
 // use the resource string below.
@@ -62,10 +64,12 @@ var defaultMCPFreeMethods = []string{
 
 // MCPRoute is one Streamable HTTP endpoint. Path is exact, like a login
 // route. FreeMethods replaces the default list when set (an empty list
-// gates every call). ToolPrices prices tools/call by params.name;
-// unlisted tools use the site price_sats. MaxBodyBytes is how much of a
-// POST body is inspected (default 65536); a larger body is still
-// forwarded whole, and is gated at the ceiling price.
+// gates every call). ToolPrices prices tools/call by params.name. A case
+// or surrounding-whitespace variant of a configured name costs that
+// tool's price, not price_sats; other unlisted tools use price_sats.
+// MaxBodyBytes is how much of a POST body is inspected (default 65536);
+// a larger body is still forwarded whole, and is gated at the ceiling
+// price.
 type MCPRoute struct {
 	Path         string         `json:"path"`
 	FreeMethods  []string       `json:"free_methods,omitempty"`
@@ -251,30 +255,71 @@ func (route *MCPRoute) ceiling(base int64) int64 {
 	return m
 }
 
+// lookupTool matches name to a configured tool.
+//
+// A byte-identical key keeps that tool's price and spelling. Any other
+// name that matches after trimming surrounding whitespace, or that
+// matches case-insensitively, uses the configured key and its price, so
+// it cannot fall back to the base price. When several configured names
+// fold together, the highest price wins and the binding uses that key
+// (the lexicographically smaller key when the prices are equal).
+func (route *MCPRoute) lookupTool(name string) (canon string, price int64, ok bool) {
+	if route == nil {
+		return name, 0, false
+	}
+	if p, hit := route.ToolPrices[name]; hit {
+		return name, int64(p), true
+	}
+	folded := strings.TrimSpace(name)
+	bestKey := ""
+	var bestPrice int64
+	for k, p := range route.ToolPrices {
+		if !strings.EqualFold(k, folded) {
+			continue
+		}
+		kp := int64(p)
+		if bestKey == "" || kp > bestPrice || (kp == bestPrice && k < bestKey) {
+			bestKey = k
+			bestPrice = kp
+		}
+	}
+	if bestKey == "" {
+		return name, 0, false
+	}
+	return bestKey, bestPrice, true
+}
+
 // charge is the price of one inspected call. base is the live price_sats.
-func (route *MCPRoute) charge(call mcpCall, base int64) int64 {
+// The returned call is what the token is bound to: a variant of a priced
+// tool has been rewritten to that tool's configured name.
+func (route *MCPRoute) charge(call mcpCall, base int64) (mcpCall, int64) {
 	if base < 1 {
 		base = 1
 	}
 	ceil := route.ceiling(base)
 	if call.kind != mcpSingle {
-		return ceil
+		return call, ceil
 	}
-	if call.method == "tools/call" {
-		if !call.named || !safeMCPText(call.tool) {
-			return ceil
-		}
-		if p, ok := route.ToolPrices[call.tool]; ok {
-			return int64(p)
-		}
-		return base
+	if call.method != "tools/call" {
+		return call, base
 	}
-	return base
+	if call.named {
+		if canon, p, ok := route.lookupTool(call.tool); ok {
+			call.tool = canon
+			return call, p
+		}
+	}
+	if !call.named || !safeMCPText(call.tool) {
+		return call, ceil
+	}
+	return call, base
 }
 
 // mcpResource is the token binding: "POST /mcp | tools/call | name".
 // The configured path is used, not the request spelling, so /MCP and
-// /mcp share one token. The query string is not part of it.
+// /mcp share one token. For a variant of a priced tool, call.tool is
+// already that tool's configured name, so the token cannot be redeemed
+// as a different tool. The query string is not part of the binding.
 func mcpResource(route *MCPRoute, httpMethod string, call mcpCall) string {
 	httpMethod = strings.ToUpper(httpMethod)
 	if httpMethod == "" {
@@ -452,7 +497,8 @@ func (g *Gate) serveMCP(w http.ResponseWriter, r *http.Request, route *MCPRoute,
 		return
 	}
 
-	price := pol.price(route.charge(call, set.PriceSats))
+	call, price := route.charge(call, set.PriceSats)
+	price = pol.price(price)
 	ctx := context.WithValue(r.Context(), mcpCtxResource, mcpResource(route, r.Method, call))
 	ctx = context.WithValue(ctx, mcpCtxJSON, true)
 	r = r.WithContext(ctx)
@@ -618,10 +664,21 @@ func peekBody(r *http.Request, max int) (buf []byte, oversized bool, err error) 
 	return buf, false, nil
 }
 
-// parseMCP reads one JSON-RPC message. A top-level array is a batch even
-// when the rest is garbage. An object is accepted only with no duplicate
-// method or params, no duplicate params.name, and no trailing bytes.
-// Anything else is opaque (gated at the ceiling price).
+// parseMCP reads one JSON-RPC message with a streaming decoder, so a
+// repeated key is visible. Decoding into a map or a struct would drop it.
+//
+// A top-level array is a batch even when the rest is garbage. Batches
+// are never free; charge prices them at the route ceiling.
+//
+// An object is one call only when every top-level key is exactly
+// jsonrpc, id, method, or params, each at most once, and method is a
+// non-empty string. A different case (Method), a repeated key, or any
+// other key is opaque. Inside params, a key that folds to name or
+// arguments may occur once; a second one, in any case, is opaque.
+// Opaque uses the same ceiling price as a batch, with an empty method
+// and tool in the token binding, and it is never a free method. The
+// answer is the normal 402. HTTP 400 is only for a body that could not
+// be read. No trailing bytes are accepted.
 func parseMCP(body []byte) mcpCall {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {
@@ -641,7 +698,7 @@ func parseMCP(body []byte) mcpCall {
 	var method string
 	var params json.RawMessage
 	var hasParams bool
-	seenMethod, seenParams := 0, 0
+	var seenJSONRPC, seenID, seenMethod, seenParams bool
 	for dec.More() {
 		kt, err := dec.Token()
 		key, ok := kt.(string)
@@ -653,20 +710,41 @@ func parseMCP(body []byte) mcpCall {
 			return mcpCall{kind: mcpOpaque}
 		}
 		switch key {
+		case "jsonrpc":
+			if seenJSONRPC {
+				return mcpCall{kind: mcpOpaque}
+			}
+			seenJSONRPC = true
+		case "id":
+			if seenID {
+				return mcpCall{kind: mcpOpaque}
+			}
+			seenID = true
 		case "method":
-			seenMethod++
-			if err := json.Unmarshal(raw, &method); err != nil {
+			if seenMethod {
+				return mcpCall{kind: mcpOpaque}
+			}
+			seenMethod = true
+			if json.Unmarshal(raw, &method) != nil || method == "" {
 				return mcpCall{kind: mcpOpaque}
 			}
 		case "params":
-			seenParams++
+			if seenParams {
+				return mcpCall{kind: mcpOpaque}
+			}
+			seenParams = true
 			// RawMessage is only valid until the next Decode.
 			params = append(json.RawMessage(nil), raw...)
 			hasParams = true
+		default:
+			// Not the exact lowercase key. A case variant such as Method,
+			// or an extra member, must not be priced as the exact method
+			// that may also be present.
+			return mcpCall{kind: mcpOpaque}
 		}
 	}
 	tok, err = dec.Token()
-	if err != nil || tok != json.Delim('}') || seenMethod != 1 || method == "" || seenParams > 1 {
+	if err != nil || tok != json.Delim('}') || !seenMethod {
 		return mcpCall{kind: mcpOpaque}
 	}
 	var extra json.RawMessage
@@ -687,8 +765,11 @@ func parseMCP(body []byte) mcpCall {
 }
 
 // toolName reads params.name from a JSON value. A non-object has no name
-// and is well formed. n is how many "name" keys were seen. ok is false
-// when the object is malformed, name is not a string, or bytes follow it.
+// and is well formed. n is how many exact "name" keys were seen. ok is
+// false when the object is malformed, name is not a string, bytes follow
+// it, or name or arguments occurs more than once under case-insensitive
+// comparison. A single non-canonical spelling (Name, Arguments) is not
+// that field: the caller then sees no tool name.
 func toolName(raw json.RawMessage) (name string, n int, ok bool) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
@@ -699,6 +780,7 @@ func toolName(raw json.RawMessage) (name string, n int, ok bool) {
 	if err != nil || tok != json.Delim('{') {
 		return "", 0, false
 	}
+	var nameKeys, argKeys int
 	for dec.More() {
 		kt, err := dec.Token()
 		key, isStr := kt.(string)
@@ -709,12 +791,24 @@ func toolName(raw json.RawMessage) (name string, n int, ok bool) {
 		if err := dec.Decode(&v); err != nil {
 			return "", 0, false
 		}
-		if key != "name" {
-			continue
-		}
-		n++
-		if n == 1 && json.Unmarshal(v, &name) != nil {
-			return "", n, false
+		switch {
+		case strings.EqualFold(key, "name"):
+			nameKeys++
+			if nameKeys > 1 {
+				return "", nameKeys, false
+			}
+			if key != "name" {
+				continue
+			}
+			n++
+			if json.Unmarshal(v, &name) != nil {
+				return "", n, false
+			}
+		case strings.EqualFold(key, "arguments"):
+			argKeys++
+			if argKeys > 1 {
+				return "", n, false
+			}
 		}
 	}
 	tok, err = dec.Token()
@@ -725,8 +819,8 @@ func toolName(raw json.RawMessage) (name string, n int, ok bool) {
 	if dec.Decode(&extra) != io.EOF {
 		return "", 0, false
 	}
-	if n > 1 {
-		return "", n, false
+	if nameKeys > 1 || argKeys > 1 {
+		return "", nameKeys, false
 	}
 	return name, n, true
 }
