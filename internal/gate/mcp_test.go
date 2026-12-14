@@ -450,6 +450,47 @@ func TestMCPExactKeysStillWork(t *testing.T) {
 	}
 }
 
+func TestMCPToolsCallMethodVariantIsOpaque(t *testing.T) {
+	f := newMCPFixture(t, 0, []MCPRoute{demoRoute()})
+	const opaque = "POST /mcp |  | "
+	// Ceiling on this route is 50. The base price is 10, and premium's
+	// own price is also 50, so the empty resource shows this is the
+	// opaque path rather than a priced tools/call.
+	cases := []struct {
+		name, method string
+	}{
+		{"mixed case", "Tools/Call"},
+		{"leading space", " tools/call"},
+		{"trailing newline", "tools/call\n"},
+		{"upper", "TOOLS/CALL"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw, err := json.Marshal(c.method)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := `{"jsonrpc":"2.0","id":1,"method":` + string(raw) + `,"params":{"name":"premium"}}`
+			before := f.hits.Load()
+			got := must402(t, f.post("/mcp", body, nil))
+			if got.PriceSats != 50 || got.Resource != opaque {
+				t.Fatalf("price %d resource %q", got.PriceSats, got.Resource)
+			}
+			if f.hits.Load() != before {
+				t.Fatal("reached origin")
+			}
+		})
+	}
+	exact := must402(t, f.post("/mcp", rpcCall("tools/call", "premium"), nil))
+	if exact.PriceSats != 50 || exact.Resource != "POST /mcp | tools/call | premium" {
+		t.Fatalf("exact tools/call: %+v", exact)
+	}
+	rec := f.post("/mcp", rpcCall("tools/list", ""), nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != "from-origin" {
+		t.Fatalf("tools/list: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestMCPBatchAndOpaque(t *testing.T) {
 	f := newMCPFixture(t, 0, []MCPRoute{demoRoute()})
 	cases := []struct {

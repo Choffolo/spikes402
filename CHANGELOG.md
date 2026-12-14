@@ -9,7 +9,9 @@
   it is charged the highest price on the route, the same as a body the
   proxy will not trust. A tool name that matches a configured tool only
   by case or by surrounding whitespace is charged that tool's price, and
-  the token is bound to the configured name.
+  the token is bound to the configured name. A method value that only
+  matches `tools/call` after case-folding or trimming is opaque and
+  costs that same ceiling.
 
 ## 0.8.0
 

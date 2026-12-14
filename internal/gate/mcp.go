@@ -301,6 +301,11 @@ func (route *MCPRoute) charge(call mcpCall, base int64) (mcpCall, int64) {
 		return call, ceil
 	}
 	if call.method != "tools/call" {
+		// A case or surrounding-whitespace variant is not priced as
+		// tools/call. It is opaque, at the ceiling.
+		if strings.EqualFold(strings.TrimSpace(call.method), "tools/call") {
+			return mcpCall{kind: mcpOpaque}, ceil
+		}
 		return call, base
 	}
 	if call.named {
