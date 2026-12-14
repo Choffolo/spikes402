@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
 
 - **Security.** The MCP gate treats a JSON-RPC body as a free discovery
   call only when every top-level key is exactly `jsonrpc`, `id`, `method`,
@@ -12,6 +12,8 @@
   the token is bound to the configured name. A method value that only
   matches `tools/call` after case-folding or trimming is opaque and
   costs that same ceiling.
+
+[Compare with v0.8.0](https://github.com/Choffolo/spikes402/compare/v0.8.0...v0.8.1)
 
 ## 0.8.0
 
