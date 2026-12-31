@@ -443,16 +443,21 @@ func (g *Gate) serveSSHPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:")
-	io.WriteString(w, sshPageHTML)
+	page := sshPageHTML
+	if g.opt.PowDisabled {
+		page = sshPageHTMLPayOnly
+	}
+	io.WriteString(w, page)
 }
 
 var (
 	//go:embed assets/ssh.js
 	sshJSTemplate string
 	//go:embed assets/ssh.html
-	sshPageHTML  string
-	sshJS        string
-	sshJSPayOnly string
+	sshPageHTML        string
+	sshJS              string
+	sshJSPayOnly       string
+	sshPageHTMLPayOnly string
 )
 
 func init() {
@@ -466,4 +471,8 @@ func init() {
 		"__POW_WORKER__", WorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(powWorkerJS))[:6]),
 		"__LIGHTNING_ONLY__", "true",
 	).Replace(sshJSTemplate)
+	sshPageHTMLPayOnly = strings.Replace(sshPageHTML,
+		`<button type="submit" id="solve">Compute the proof</button>
+      <button type="button" id="pay" hidden>Pay instead</button>`,
+		`<button type="button" id="pay">Pay with Lightning</button>`, 1)
 }

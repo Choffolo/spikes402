@@ -692,7 +692,7 @@ func (g *Gate) serveLoginRedeem(w http.ResponseWriter, r *http.Request) {
 	id := make([]byte, 16)
 	rand.Read(id)
 	pass, err := g.sign.sign(claims{ID: hex.EncodeToString(id), Resource: c.Resource, Expires: g.now().Add(loginPassTTL).Unix(),
-		Kind: "loginpass", Acct: c.Acct, Net: c.Net, Level: c.Level, PriceSats: c.PriceSats})
+		Kind: "loginpass", Acct: c.Acct, Net: c.Net, Level: c.Level, PriceSats: c.PriceSats, Paid: paid})
 	if err != nil {
 		http.Error(w, "internal error", http.StatusServiceUnavailable)
 		return
@@ -759,6 +759,9 @@ func (g *Gate) serveLogin(w http.ResponseWriter, r *http.Request, route *LoginRo
 		r.Header.Del("Authorization") // ours, not the origin's
 	case passes[loginPassCookie] != "":
 		c, err = g.checkLoginClaims(passes[loginPassCookie], "loginpass", resHash, acct, net)
+		if err == nil && g.opt.PowDisabled && !c.Paid {
+			err = errPoWOff
+		}
 		if err == nil {
 			err = g.spent.use(loginSpentKey(c.ID), time.Unix(c.Expires, 0), g.now())
 		}

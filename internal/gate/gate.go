@@ -381,7 +381,7 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			redeem := r.Header.Get(RedeemHeader)
 			r.Header.Del(RedeemHeader)
 			if redeem == redeemCookie && r.Method == http.MethodGet {
-				g.issuePass(w, r, c.ID) // the page navigates next; the origin is not called yet
+				g.issuePass(w, r, c.ID, !strings.EqualFold(scheme, "PoW")) // the page navigates next; the origin is not called yet
 				return
 			}
 			g.deliver(w, r, c.ID, c.PaymentHash, scheme)

@@ -267,7 +267,7 @@ func (g *Gate) serveClaim(w http.ResponseWriter, r *http.Request) {
 		}
 		g.observe(r, g.classify(r), OutcomePaid, c.PriceSats)
 		g.pending.drop(c.ID)
-		g.issuePassFor(w, r, c.ID, c.Resource)
+		g.issuePassFor(w, r, c.ID, c.Resource, true)
 		return
 	}
 	g.writeClaim(w, r, http.StatusOK, claimBody{Status: "paid", Preimage: preimage})

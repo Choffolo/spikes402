@@ -296,3 +296,123 @@ func TestPowEnabledRegressionPayOrWork(t *testing.T) {
 		t.Fatalf("PoW still works: %d", rec.Code)
 	}
 }
+
+func redeemPass(t *testing.T, f *fixture, target, auth string) *http.Cookie {
+	t.Helper()
+	rec := f.send("GET", target, map[string]string{"Authorization": auth, RedeemHeader: "cookie"})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("redeem pass: %d %s", rec.Code, rec.Body)
+	}
+	pass := cookieNamed(rec, passPrefix)
+	if pass == nil {
+		t.Fatal("no pass cookie")
+	}
+	return pass
+}
+
+func TestLightningOnlyRejectsPoWPasses(t *testing.T) {
+	f := newFixture(t)
+	f.gate.opt.PassTTL = 60 * time.Second
+
+	powPass := redeemPass(t, f, "/premium/article", solve(t, f.challenge(t, "/premium/article")))
+	paidPass := redeemPass(t, f, "/premium/paid", f.pay(t, f.challenge(t, "/premium/paid")))
+
+	// Older issuers left the paid marker off: treat as PoW-earned.
+	legacy, err := f.gate.sign.sign(claims{
+		ID: "legacy", Resource: hashResource("GET /premium/legacy"),
+		Expires: f.now.Add(time.Minute).Unix(), Kind: "pass",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCookie := &http.Cookie{Name: passName(hashResource("GET /premium/legacy")), Value: legacy}
+
+	if rec := f.send("GET", "/premium/article", nil, powPass); rec.Code != http.StatusOK {
+		t.Fatalf("pow_enabled=true PoW pass: %d", rec.Code)
+	}
+
+	f.gate.opt.PowDisabled = true
+	if rec := f.send("GET", "/premium/article", nil, powPass); rec.Code == http.StatusOK {
+		t.Fatal("PoW-earned page pass accepted after pow_enabled=false")
+	}
+	if rec := f.send("GET", "/premium/legacy", nil, legacyCookie); rec.Code == http.StatusOK {
+		t.Fatal("unmarked page pass accepted after pow_enabled=false")
+	}
+	if rec := f.send("GET", "/premium/paid", nil, paidPass); rec.Code != http.StatusOK || rec.Body.String() != "content of /premium/paid" {
+		t.Fatalf("paid page pass: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestLightningOnlyRejectsPoWLoginPasses(t *testing.T) {
+	f := newLoginFixture(t)
+	f.succeed = func(string) bool { return true }
+
+	ch := decodeChallenge(t, f.do(loginReq("alice", "192.0.2.1", "")))
+	r := httptest.NewRequest(http.MethodPost, LoginRedeemPath, nil)
+	r.RemoteAddr = "192.0.2.1:1"
+	r.Header.Set("Authorization", solveLogin(t, ch))
+	redeem := f.do(r)
+	if redeem.Code != http.StatusNoContent || len(redeem.Result().Cookies()) != 1 {
+		t.Fatalf("pow redeem: %d %s", redeem.Code, redeem.Body)
+	}
+	powPass := redeem.Result().Cookies()[0]
+	if rec := f.do(loginReq("alice", "192.0.2.1", "", powPass)); rec.Code != http.StatusFound || f.calls != 1 {
+		t.Fatalf("pow_enabled=true login pass: %d calls=%d", rec.Code, f.calls)
+	}
+
+	chDave := decodeChallenge(t, f.do(loginReq("dave", "192.0.2.1", "")))
+	rDave := httptest.NewRequest(http.MethodPost, LoginRedeemPath, nil)
+	rDave.RemoteAddr = "192.0.2.1:1"
+	rDave.Header.Set("Authorization", solveLogin(t, chDave))
+	daveRedeem := f.do(rDave)
+	if daveRedeem.Code != http.StatusNoContent || len(daveRedeem.Result().Cookies()) != 1 {
+		t.Fatalf("dave pow redeem: %d %s", daveRedeem.Code, daveRedeem.Body)
+	}
+	davePass := daveRedeem.Result().Cookies()[0]
+
+	f.gate.opt.PowDisabled = true
+	f.gate.opt.LoginPrice = &LoginPrice{BaseSats: 10}
+	if rec := f.do(loginReq("dave", "192.0.2.1", "", davePass)); f.calls != 1 {
+		t.Fatalf("PoW-earned login pass reached origin: %d calls=%d", rec.Code, f.calls)
+	}
+
+	legacy, err := f.gate.sign.sign(claims{
+		ID: "legacy-login", Resource: loginResource(&f.gate.opt.LoginRoutes[0]),
+		Expires: f.now.Add(time.Minute).Unix(), Kind: "loginpass",
+		Acct: f.gate.loginAccount("bob"), Net: f.gate.loginNetwork(loginReq("bob", "192.0.2.1", "")),
+		Level: LoginBaseLevel,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.do(loginReq("bob", "192.0.2.1", "", &http.Cookie{Name: loginPassCookie, Value: legacy})); f.calls != 1 {
+		t.Fatalf("unmarked login pass reached origin: %d calls=%d", rec.Code, f.calls)
+	}
+
+	inv := decodeInvoice(t, f.invoiceFor("carol", "192.0.2.1"))
+	pre := f.pay(t, inv)
+	paidRedeem := f.redeemPaid("L402 "+inv.Challenge+":"+pre, "192.0.2.1")
+	if paidRedeem.Code != http.StatusNoContent || len(paidRedeem.Result().Cookies()) != 1 {
+		t.Fatalf("paid redeem: %d %s", paidRedeem.Code, paidRedeem.Body)
+	}
+	if rec := f.do(loginReq("carol", "192.0.2.1", "", paidRedeem.Result().Cookies()[0])); rec.Code != http.StatusFound || f.calls != 2 {
+		t.Fatalf("paid login pass: %d calls=%d", rec.Code, f.calls)
+	}
+}
+
+func TestLightningOnlySSHPageOmitsProofButton(t *testing.T) {
+	f := newSSHFixture(t)
+	on := f.do(httptest.NewRequest(http.MethodGet, SSHPagePath, nil))
+	if !strings.Contains(on.Body.String(), "Compute the proof") {
+		t.Fatal("pow-on SSH page missing the proof button")
+	}
+	f.gate.opt.PowDisabled = true
+	f.gate.opt.SSHGate.Price = &LoginPrice{BaseSats: 10}
+	off := f.do(httptest.NewRequest(http.MethodGet, SSHPagePath, nil))
+	if strings.Contains(off.Body.String(), "Compute the proof") || strings.Contains(off.Body.String(), `id="solve"`) {
+		t.Fatalf("Lightning-only SSH page still has the proof button: %s", off.Body)
+	}
+	if !strings.Contains(off.Body.String(), "Pay with Lightning") {
+		t.Fatal("Lightning-only SSH page missing the pay button")
+	}
+}
