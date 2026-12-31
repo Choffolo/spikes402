@@ -22,6 +22,9 @@ miniature). Everything else passes through untouched.
 - Optional [admin dashboard](#admin-dashboard) with a live **siege monitor**,
   an [MCP server](#ai-admin-mcp) for an AI assistant, and optional
   [withdrawals](#withdrawals-optional-off-by-default) to one fixed address.
+- Operators can run **Lightning-only** by setting `pow_enabled: false`
+  (see [Lightning-only mode](#lightning-only-mode)). Default installs stay
+  pay-or-PoW.
 
 **Protect a site in about five minutes:** the [Docker quickstart](docs/quickstart.md) (proof-of-work only, no Lightning node). The [local Go quick start](#quick-start-fake-lightning-no-real-money) is further down.
 
@@ -73,7 +76,9 @@ website sets.
    that `sha256(preimage)` equals the payment hash inside the token.
 3. **Or work:** the bot finds a number `nonce` such that
    `SHA256(SHA256(token + ":" + nonce))` starts with `difficulty` zero bits,
-   and sends `Authorization: PoW <token>:<nonce>`.
+   and sends `Authorization: PoW <token>:<nonce>`. With
+   [`pow_enabled: false`](#lightning-only-mode) this step is gone: the 402
+   offers only the invoice, and a PoW proof is refused.
 4. Each token is **bound to one resource** (method + path + query), **expires**
    (10 minutes by default) and can be **used once**, by either route.
 
@@ -119,16 +124,17 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `prices` | Optional list of `{ "pattern", "price_sats" }` rules. Same pattern syntax and canonical path as `protect`. **The first matching rule wins**; put more specific patterns first. Unmatched protected paths use `price_sats`. | `[]` |
 | `surge` | Optional demand-based price multiplier, **off by default**. See [Dynamic pricing](#dynamic-pricing-optional-off-by-default). Config file only (not a dashboard control) | off |
 | `previews` | Optional list of `{ "pattern", "mode", "max_chars" }` rules that show a teaser of the page on its 402 page, see [The 402 page](#the-402-page-for-people). `mode`: `"none"`, `"title"` (title and meta description) or `"excerpt"` (also the first `max_chars` characters, default 300, at most 1000). Same patterns as `protect`; **the first matching rule wins**. Config file only | `[]` = no teaser |
-| `wall_mode` | 402 page layout. Omitted is the default two-door page (pay and puzzle side by side). `"pow_first"` starts the puzzle automatically (unless the visitor prefers reduced motion) and offers Lightning under “Tired of waiting? Pay this →”. The invoice is still created when the page is served. Config file only | omitted |
-| `login_routes` | Login endpoints where every attempt costs an Argon2id proof-of-work that grows with each failure; see [Login protection](#login-protection). Config file only | `[]` |
+| `wall_mode` | 402 page layout. Omitted is the default two-door page (pay and puzzle side by side). `"pow_first"` starts the puzzle automatically (unless the visitor prefers reduced motion) and offers Lightning under “Tired of waiting? Pay this →”. The invoice is still created when the page is served. Refused when `pow_enabled` is `false`. Config file only | omitted |
+| `login_routes` | Login endpoints where every attempt costs an Argon2id proof-of-work that grows with each failure; see [Login protection](#login-protection). With `pow_enabled: false`, login is Lightning only and needs `login_price`. Config file only | `[]` |
 | `login_surge_failures_per_minute` | Failed logins per minute, site-wide, that add one and two levels for everyone. Two increasing counts. Config file only | `[100, 1000]` |
 | `login_price` | Let a login attempt be paid for over Lightning instead of worked for: `{"base_sats": 10, "max_sats": 640}`. The price doubles with each level, up to `max_sats` (default 64 × `base_sats`); a route's own `price` overrides it. See [Paying instead](#login-protection). Config file only | off |
-| `login_invoice_limits` | Caps on login invoices: `account_network_open` and `account_network_per_minute` (one account from one /24 or /48), `network_per_minute`, `per_minute`, `open`. Beyond any of them, no invoice: proof-of-work only. Config file only | `2, 6, 20, 60, 500` |
-| `ssh_gate` | SSH knock-to-allow (option A). **Off until set.** After a valid Argon2id proof or a Lightning payment, a host helper adds the client IP to an nftables set for a short time; SSH keys are still required. Fail closed. See [SSH gating](#ssh-gating). Config file only | off |
-| `mcp_routes` | Streamable HTTP MCP endpoints. One gated JSON-RPC call (for example `tools/call`) costs one payment or one proof-of-work, bound to that call. See [MCP routes](#mcp-routes-streamable-http). Config file only | `[]` |
+| `login_invoice_limits` | Caps on login invoices: `account_network_open` and `account_network_per_minute` (one account from one /24 or /48), `network_per_minute`, `per_minute`, `open`. Beyond any of them, no invoice: proof-of-work only, or `503` when `pow_enabled` is `false`. Config file only | `2, 6, 20, 60, 500` |
+| `ssh_gate` | SSH knock-to-allow (option A). **Off until set.** After a valid Argon2id proof or a Lightning payment, a host helper adds the client IP to an nftables set for a short time; SSH keys are still required. Fail closed. With `pow_enabled: false`, only a Lightning payment is accepted and `price` is required. See [SSH gating](#ssh-gating). Config file only | off |
+| `mcp_routes` | Streamable HTTP MCP endpoints. One gated JSON-RPC call (for example `tools/call`) costs one payment or one proof-of-work, bound to that call. With `pow_enabled: false`, gated calls are Lightning only. See [MCP routes](#mcp-routes-streamable-http). Config file only | `[]` |
 | `protect` | Path patterns that require payment. `"/premium/**"` = everything under `/premium`; other patterns use [glob syntax](https://pkg.go.dev/path#Match), e.g. `"/*.pdf"`. See [Path matching](#path-matching) | required |
 | `protect_case_sensitive` | Match `protect` patterns with exact letter case. Off by default, because many websites serve `/Premium` like `/premium` | `false` |
-| `pow_seconds_per_sat` | How much work replaces one sat: seconds of one CPU core (see [Proof-of-work pricing](#proof-of-work-pricing)). Values below 1 are refused unless `unsafe_allow_dangerous_config` is set. Example configs use `5` with `price_sats: 2`, which is the same puzzle as 1 sat at this default | `10` |
+| `pow_enabled` | Proof-of-work as a way through. `false` is [Lightning-only mode](#lightning-only-mode): gated paths, MCP, login and SSH accept a payment and nothing else. Config file only (shown read-only on the dashboard). Incompatible with `wall_mode: "pow_first"`, `bot_policies` action `pow-only`, and `autopilot.mode` `pause` or `adapt` | `true` |
+| `pow_seconds_per_sat` | How much work replaces one sat: seconds of one CPU core (see [Proof-of-work pricing](#proof-of-work-pricing)). Values below 1 are refused unless `unsafe_allow_dangerous_config` is set. Example configs use `5` with `price_sats: 2`, which is the same puzzle as 1 sat at this default. Unused when `pow_enabled` is `false` | `10` |
 | `pow_difficulty` | Leading zero bits for the puzzle. `0` = derive from the price and `pow_seconds_per_sat` | `0` |
 | `pow_algorithm` | `"sha256d"` or `"argon2id"` (memory-hard, see [Argon2id](#argon2id-memory-hard-proof-of-work)) | `"sha256d"` |
 | `argon2_memory_mib` | Memory per Argon2id attempt, 8–256 MiB | `16` |
@@ -136,8 +142,8 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `challenge_ttl_seconds` | How long a 402 offer (token and invoice) stays valid | `600` |
 | `pass_ttl_seconds` | How long the post-unlock access pass lasts (0-60). `0` means every request needs a fresh payment or proof-of-work | `10` |
 | `challenges_per_minute` | 402 answers per client per minute; beyond that, `429 Too Many Requests` | `30` |
-| `max_invoices_per_minute` | Invoices created per minute, all clients together; beyond that, proof-of-work only | `300` |
-| `max_pending_invoices` | Open (unpaid, unexpired) invoices at once; beyond that, proof-of-work only | `10000` |
+| `max_invoices_per_minute` | Invoices created per minute, all clients together; beyond that, proof-of-work only, or `503` when `pow_enabled` is `false` | `300` |
+| `max_pending_invoices` | Open (unpaid, unexpired) invoices at once; beyond that, proof-of-work only, or `503` when `pow_enabled` is `false` | `10000` |
 | `client_ip_header` | Header holding the visitor's IP when Spikes402 runs behind your own proxy, e.g. `"X-Forwarded-For"`, `"X-Real-IP"`, `"CF-Connecting-IP"` | `""` (use the connection's address) |
 | `trusted_proxies` | IPs or CIDR ranges of those proxies, e.g. `["127.0.0.1"]`. The header is ignored from anyone else. Required with `client_ip_header` or `preserve_host` | `[]` |
 | `preserve_host` | Send the public `Host` (or `X-Forwarded-Host`) to the origin, for name-based virtual hosts. Only from `trusted_proxies`; if `public_hosts` is set, only those names are forwarded (required with `login_routes`). Off: the origin sees the host of `origin` | `false` |
@@ -169,6 +175,42 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `lightning.phoenixd_password` | phoenixd *limited-access* password. Better set via `PHOENIXD_PASSWORD` | — |
 
 Unknown keys are rejected, so typos are caught at start-up.
+
+## Lightning-only mode
+
+Set `"pow_enabled": false` to make Lightning (L402) the only way through.
+Existing installs that omit the key keep pay-or-PoW.
+
+On every gated surface the 402 answer carries only the invoice and token:
+no PoW challenge in `WWW-Authenticate` or the JSON body, and the HTML page
+has no puzzle, worker script, or PoW door. `Authorization: PoW …` is
+rejected, including tokens issued earlier while proof-of-work was on.
+MCP discovery stays free. Login routes need `login_price`; the escalating
+price (doubling up to `max_sats`) stays, and the Argon2id login proof is
+neither offered nor accepted. SSH gating needs `ssh_gate.price`.
+
+The trade-off: without proof-of-work as a fallback, when the node is down
+or an invoice cap is hit (`max_invoices_per_minute`, `max_pending_invoices`,
+`login_invoice_limits`, or any other existing invoice limit), visitors get
+`503` with `Retry-After` instead of a puzzle. A botnet can exhaust the
+invoice budget and temporarily lock out paying visitors. Limits are never
+relaxed, so the node stays protected. `challenges_per_minute` still answers
+`429`. Pause (`paused`) with Lightning-only answers `503` and creates no
+invoices; the path is never free.
+
+The process refuses to start if `pow_enabled` is `false` together with
+`wall_mode: "pow_first"`, a `bot_policies` action `pow-only`,
+`autopilot.mode` `pause` or `adapt`, login routes without `login_price`,
+an SSH gate without a Lightning price, or a missing `lightning.backend`.
+Leftover `pow_difficulty`, `pow_algorithm` and `pow_seconds_per_sat` are
+ignored with a startup warning: they are unused, and refusing them would
+break example configs that already set those keys. A signed Drover config
+that would install `pow-only`, pause/adapt autopilot, or an SSH gate
+without a price is rejected as a whole; the last good config stays.
+`pow_enabled` itself is config-file only: a live dashboard or Drover
+toggle would be a site-wide mode switch with those same constraints.
+
+`GET /.spikes402/wall-status` includes `"pow_enabled": true` or `false`.
 
 ### Path matching
 
@@ -359,7 +401,9 @@ it needs ~256 MiB per verifier and a C library. Not implemented.
 ## Login protection
 
 List your login endpoints in `login_routes` and every login attempt costs
-work, always, for everyone. Each failed attempt makes the next one cost
+work, always, for everyone. With [`pow_enabled: false`](#lightning-only-mode)
+every attempt is paid over Lightning instead (`login_price` is required);
+the Argon2id proof is not offered. Each failed attempt makes the next one cost
 more. Failures alone never block an account; they only make attempts more
 expensive. But a real user's price can be raised by others:
 
@@ -705,7 +749,10 @@ It never reveals whether an account exists.
 A site can let people pay a few sats instead of doing the work. Paying
 replaces only the computation of one attempt. The username and password
 still go to your site and must be right: a payment buys the right to try
-once, never access.
+once, never access. With [`pow_enabled: false`](#lightning-only-mode),
+paying is the only way: `login_price` is required, the escalating price
+stays, and the Argon2id proof is not accepted. If an invoice cannot be
+issued, the answer is `503` with `Retry-After`.
 
 ```json
 "login_price": { "base_sats": 10, "max_sats": 640 },
@@ -844,7 +891,8 @@ once, never access.
 Off until you set `ssh_gate`. This is a knock at the front of SSH, not a
 replacement for keys. A browser or API client proves Argon2id work (the
 same puzzle and escalation curve as [login protection](#login-protection))
-or pays a Lightning invoice; the proxy then execs a small privileged
+or pays a Lightning invoice (Lightning only when `pow_enabled` is `false`,
+and then `price` is required); the proxy then execs a small privileged
 helper that adds that client IP to an nftables allow set for two minutes
 (configurable, at most 120 seconds). An already open session stays up.
 The next new connection pays the toll again. A fail2ban ban is stored in
@@ -877,9 +925,10 @@ see [contrib/ssh-gating/README.md](contrib/ssh-gating/README.md).
 A browser (a request that accepts `text/html`) gets a page instead of JSON:
 "This page is protected by an invisible energy wall built with Bitcoin. Pay a
 few sats with the Spikes402 extension, or solve a math puzzle with your
-computer's power." It shows the Lightning invoice (QR code, an **Open in wallet** link for a
+computer's power" (Lightning only when `pow_enabled` is `false`). It shows the Lightning invoice (QR code, an **Open in wallet** link for a
 phone or desktop wallet, and a one-click button if a WebLN wallet is present)
-and a **Solve the puzzle** button. After you pay with any wallet the page
+and a **Solve the puzzle** button (omitted when `pow_enabled` is `false`).
+After you pay with any wallet the page
 shows "Waiting for payment…", then "Paid — unlocking", and reloads into the
 content. It learns that the invoice is paid by polling `/.spikes402/claim`
 (see below); the preimage never has to be typed in.
@@ -1044,7 +1093,8 @@ Bot Auth directory URL to an action:
 ```
 
 Actions are `pay` (normal), `pow-only` (no invoice), `free` and `block`
-(403). `price_multiplier` scales the price and the puzzle (minimum 1 sat).
+(403). `pow-only` is refused when `pow_enabled` is `false`.
+`price_multiplier` scales the price and the puzzle (minimum 1 sat).
 Bot names and URLs only match once verified, so an impostor never gets a
 named bot's treatment, and `verified-signed` only covers agents on your
 `web_bot_auth_trusted_agents` domains. Note that a bot can always drop its claim and be
@@ -1056,7 +1106,9 @@ The paywall must never become a way to flood your node with invoice
 requests. Every unpaid request gets a proof-of-work challenge, which costs
 the server almost nothing. An invoice is only added when *all* of these
 allow it; otherwise the 402 answer offers proof-of-work only and the node is
-not called:
+not called. With [`pow_enabled: false`](#lightning-only-mode) there is no
+puzzle fallback: the same guards answer `503` with `Retry-After`, and the
+request is never let through for free:
 
 | Guard | Default | What it stops |
 |---|---|---|
@@ -1112,7 +1164,9 @@ replay.
 `paused` is a brake. It does **not** open the site and it does not block
 anyone: protected paths still ask for proof-of-work, but the puzzle gets
 much harder, and the same for everyone. It is switched on and off by an
-admin, never by the proxy itself.
+admin, never by the proxy itself. With [`pow_enabled: false`](#lightning-only-mode)
+there is no puzzle: pause answers `503` with `Retry-After`, creates no
+invoices, and never lets the request through for free.
 
 - Every challenge uses at least `paused_pow_difficulty` bits (default 32).
   A puzzle that is already harder is left as it is. Argon2id puzzles are
@@ -1326,7 +1380,8 @@ caps apply to gated calls.
 invoiced. A path under the route (`/mcp/x`, `/mcp.json`) is `405`.
 
 On an MCP route the 402 is always JSON, with `WWW-Authenticate` (`L402`
-and `PoW`) and `Cache-Control: no-store`. `Authorization: Bearer …` is
+and `PoW`, or only `L402` when `pow_enabled` is `false`) and
+`Cache-Control: no-store`. `Authorization: Bearer …` is
 passed through to your MCP server. Send the Spikes402 proof in
 `Spikes402-Authorization` (or in `Authorization` as `L402` / `PoW` when
 you are not also sending a bearer token). The proxy clears the response
@@ -1586,7 +1641,8 @@ bin/spikes-bot -sign -serve-directory 127.0.0.1:8403 http://localhost:8402/premi
   backend's random key), a restart still forgets them.
 - Rate limits are per IP. A botnet with many addresses can use up the global
   invoice budget; paying visitors then get proof-of-work only until it
-  refills. The node itself stays protected. Bots behind one shared address
+  refills, or `503` when `pow_enabled` is `false`. The node itself stays
+  protected. Invoice limits are never relaxed. Bots behind one shared address
   (office, carrier NAT) share a limit (but never an offer).
 - More security limits are listed in [SECURITY.md](SECURITY.md).
 - The proof-of-work price is an estimate (see above), not a market price.
@@ -1609,9 +1665,9 @@ bin/spikes-bot -sign -serve-directory 127.0.0.1:8403 http://localhost:8402/premi
   not yet against a real phoenixd node. Fee estimation is up to you
   (`feerate_sat_vbyte`); Lightning-address payments may fail if no route is
   found.
-- Login protection: proof-of-work only for now. A Lightning alternative
-  with the same escalating price, and solver fingerprinting for the siege
-  monitor, are planned. The browser solver is plain JavaScript, about 8x
+- Login protection: proof-of-work by default, with an optional Lightning
+  payment at the same escalating price. `pow_enabled: false` makes login
+  Lightning-only. Solver fingerprinting for the siege monitor is planned. The browser solver is plain JavaScript, about 8x
   slower per thread than native Argon2id, so attackers with native code get
   a head start. Multipart login forms are refused (fail-closed, see
   [Login protection](#login-protection)).

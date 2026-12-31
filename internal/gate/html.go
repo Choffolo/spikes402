@@ -86,8 +86,8 @@ var page = template.Must(template.New("402").Parse(`<!doctype html>
 <body>
 <h1>{{.Logo}} An invisible energy wall</h1>
 <p>This page is protected by an invisible energy wall built with Bitcoin.
-Pay a few sats with the <a href="https://github.com/Choffolo/spikes402#browser-wallet-extension-prototype">Spikes402 extension</a>,
-or solve a math puzzle with your computer&rsquo;s power.</p>
+Pay a few sats with the <a href="https://github.com/Choffolo/spikes402#browser-wallet-extension-prototype">Spikes402 extension</a>{{if not .PowOff}},
+or solve a math puzzle with your computer&rsquo;s power{{end}}.</p>
 {{with .Preview}}<article>
 <p><small>A taste of what is behind the energy wall.</small></p>
 {{with .Title}}<h2>{{.}}</h2>
@@ -99,7 +99,7 @@ or solve a math puzzle with your computer&rsquo;s power.</p>
 The site is in protected mode: access costs computing work, not permission, and it is the same for everyone. It keeps the site safe.
 Nothing is wrong with your device or connection. Press the button to start, and let it run, or come back later.</p>
 {{end}}<p>This page costs <strong>{{.PriceSats}} {{.SatUnit}}</strong>.</p>
-{{if and .PowFirst .Solve}}
+{{if and .PowFirst .Solve (not .PowOff)}}
 <h2>Solve the puzzle</h2>
 <p>Your browser searches for a number that unlocks this page: about {{.Attempts}} attempts, using your CPU.
 <noscript>This needs JavaScript.</noscript></p>
@@ -139,7 +139,7 @@ Nothing is wrong with your device or connection. Press the button to start, and 
 {{end}}
 {{else}}
 <div class="ways">
-{{if .Solve}}<div>
+{{if and .Solve (not .PowOff)}}<div>
 <h2>Solve the puzzle</h2>
 <p>Your browser searches for a number that unlocks this page: about {{.Attempts}} attempts, using your CPU.
 <noscript>This needs JavaScript.</noscript></p>
@@ -164,7 +164,7 @@ Nothing is wrong with your device or connection. Press the button to start, and 
 </div>
 </div>
 {{end}}<div>
-<h2>{{if .Solve}}Or pay{{else}}Pay{{end}} with Lightning</h2>
+<h2>{{if and .Solve (not .PowOff)}}Or pay{{else}}Pay{{end}} with Lightning</h2>
 <p>The <a href="https://github.com/Choffolo/spikes402#browser-wallet-extension-prototype">Spikes402 extension</a> pays in one click, with no account.
 Or pay this invoice with any Lightning wallet:</p>
 {{with .L402}}
@@ -184,7 +184,7 @@ Or pay this invoice with any Lightning wallet:</p>
 </div>
 </div>
 {{end}}
-<p><small>Bots: difficulty {{.PoW.Difficulty}} (~{{.PoW.ExpectedSeconds}}s on one core); details in the <code>WWW-Authenticate</code> headers. Expires {{.ExpiresAt.Format "15:04 MST"}}.</small></p>
+<p><small>{{if not .PowOff}}Bots: difficulty {{.PoW.Difficulty}} (~{{.PoW.ExpectedSeconds}}s on one core); details in the <code>WWW-Authenticate</code> headers. {{end}}Expires {{.ExpiresAt.Format "15:04 MST"}}.</small></p>
 </div>
 <p><small>Protected by <a href="https://github.com/Choffolo/spikes402">Spikes402</a>.{{with .Siege}} <a href="{{.}}">See the siege in real time</a>{{end}}</small></p>
 {{.Script}}
@@ -274,9 +274,13 @@ const (
 func (g *Gate) serveReserved(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case WorkerPath:
+		if g.opt.PowDisabled {
+			http.NotFound(w, r)
+			return
+		}
 		serveScript(w, r, powWorkerJS)
 	case Argon2idWorkerPath:
-		if g.login != nil || g.sshEnabled() {
+		if !g.opt.PowDisabled && (g.login != nil || g.sshEnabled()) {
 			serveScript(w, r, argon2idWorkerJS)
 			return
 		}
@@ -389,7 +393,7 @@ func invoiceQR(invoice string) template.URL {
 const WallModePowFirst = "pow_first"
 
 // siege is the public siege page path, or "" when that view is off.
-func writeHTML(w io.Writer, b challengeBody, qr template.URL, powFirst bool, siege string) {
+func writeHTML(w io.Writer, b challengeBody, qr template.URL, powFirst bool, siege string, powOff bool) {
 	data := struct {
 		challengeBody
 		QR         template.URL
@@ -404,14 +408,15 @@ func writeHTML(w io.Writer, b challengeBody, qr template.URL, powFirst bool, sie
 		WallStatus string
 		SatUnit    string
 		PowFirst   bool
+		PowOff     bool
 		Siege      string
-	}{Siege: siege, challengeBody: b, QR: qr, LD: ldJSON(b.Preview), Logo: logoHome, Favicon: logoFavicon, WorkerSrc: workerSrc, Claim: ClaimPath, WallStatus: WallStatusPath, SatUnit: satUnit(b.PriceSats), PowFirst: powFirst}
+	}{Siege: siege, challengeBody: b, QR: qr, LD: ldJSON(b.Preview), Logo: logoHome, Favicon: logoFavicon, WorkerSrc: workerSrc, Claim: ClaimPath, WallStatus: WallStatusPath, SatUnit: satUnit(b.PriceSats), PowFirst: powFirst, PowOff: powOff}
 	var scripts string
 	if b.L402 != nil {
 		scripts += "<script>" + weblnJS + "</script>\n"
 		scripts += "<script>" + invoiceJS + "</script>\n"
 	}
-	if data.Solve = b.PoW.Algorithm != pow.Argon2id; data.Solve {
+	if data.Solve = !powOff && b.PoW.Algorithm != pow.Argon2id; data.Solve {
 		data.Attempts = humanCount(math.Exp2(float64(b.PoW.Difficulty)))
 		scripts += "<script>" + wallJS + "</script>\n"
 	}

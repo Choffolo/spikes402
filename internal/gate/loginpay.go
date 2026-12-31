@@ -272,7 +272,16 @@ func (g *Gate) serveLoginInvoice(w http.ResponseWriter, r *http.Request) {
 	inv, err := g.newLoginInvoice(route, acct, net, now)
 	if err != nil {
 		if err != errLoginPayOff {
-			g.nodeLog.printf(now, "spikes402: no login invoice, offering proof-of-work only: %s", sanitize(err.Error()))
+			if g.opt.PowDisabled {
+				g.nodeLog.printf(now, "spikes402: no login invoice, Lightning-only: %s", sanitize(err.Error()))
+			} else {
+				g.nodeLog.printf(now, "spikes402: no login invoice, offering proof-of-work only: %s", sanitize(err.Error()))
+			}
+		}
+		if g.opt.PowDisabled {
+			w.Header().Set("Retry-After", itoaWait(invoiceUnavailableWait))
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			return
 		}
 		g.sendLoginChallenge(w, r, route, acct, http.StatusServiceUnavailable, errNoLoginInvoice)
 		return

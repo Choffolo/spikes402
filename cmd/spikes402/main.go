@@ -234,9 +234,14 @@ func main() {
 		SSHState: sshState,
 
 		MCPRoutes: cfg.MCPRoutes,
+
+		PowDisabled: !cfg.PoWOn(),
 	})
 	mux.Handle("/", g)
 	if droverClient != nil {
+		droverClient.Allow = func(sc drover.SignedConfig) error {
+			return cfg.CheckDroverSettings(sc.Settings)
+		}
 		startDroverLoop(droverClient, g, cfg)
 	}
 
@@ -254,11 +259,17 @@ func main() {
 		MaxHeaderBytes:    maxHeaderBytes,
 	}
 	p := cfg.PoW(cfg.PriceSats)
-	log.Printf("spikes402 %s listening on %s, protecting %v of %s at %d sats or %s PoW difficulty %d (~%.1f s on one CPU core)",
-		version.String(), cfg.Listen, cfg.Protect, cfg.Origin, cfg.PriceSats, p.Algorithm, p.Difficulty, p.ExpectedSeconds())
-	if p.Algorithm == "argon2id" {
-		log.Printf("Argon2id checks: %d MiB each, at most %d at once (budget %d MiB)",
-			p.MemoryMiB, cfg.Argon2MaxMemoryMiB/p.MemoryMiB, cfg.Argon2MaxMemoryMiB)
+	if cfg.PoWOn() {
+		log.Printf("spikes402 %s listening on %s, protecting %v of %s at %d sats or %s PoW difficulty %d (~%.1f s on one CPU core)",
+			version.String(), cfg.Listen, cfg.Protect, cfg.Origin, cfg.PriceSats, p.Algorithm, p.Difficulty, p.ExpectedSeconds())
+		if p.Algorithm == "argon2id" {
+			log.Printf("Argon2id checks: %d MiB each, at most %d at once (budget %d MiB)",
+				p.MemoryMiB, cfg.Argon2MaxMemoryMiB/p.MemoryMiB, cfg.Argon2MaxMemoryMiB)
+		}
+	} else {
+		log.Printf("spikes402 %s listening on %s, protecting %v of %s at %d sats (Lightning only; pow_enabled is false)",
+			version.String(), cfg.Listen, cfg.Protect, cfg.Origin, cfg.PriceSats)
+		log.Print("warning: pow_enabled is false: pow_difficulty, pow_algorithm and pow_seconds_per_sat are ignored")
 	}
 	if len(cfg.Previews) > 0 {
 		log.Printf("teasers on the 402 page (first matching rule wins): %v", cfg.Previews)
@@ -274,7 +285,11 @@ func main() {
 			cfg.Surge.MaxMultiplier, cfg.Surge.SurgeRatio, cfg.Surge.MinPerMinute, cfg.Surge.Step, cfg.Surge.StepIntervalMinutes)
 	}
 	if cfg.Paused {
-		log.Print("protection is paused (slow mode): puzzles are made much harder for everyone and no new invoices are created")
+		if cfg.PoWOn() {
+			log.Print("protection is paused (slow mode): puzzles are made much harder for everyone and no new invoices are created")
+		} else {
+			log.Print("protection is paused: Lightning-only mode answers 503 and creates no invoices")
+		}
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

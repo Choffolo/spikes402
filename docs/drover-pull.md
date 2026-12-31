@@ -122,6 +122,14 @@ Upgrade the walls before you send `settings.autopilot`: like
 `paused_pow_difficulty`, an older wall cannot verify a config that
 carries it and keeps its last good config.
 
+## Lightning-only walls
+
+`pow_enabled` is set in the wall's config file, not in a signed Drover
+config. A wall with `"pow_enabled": false` rejects a signed config that
+would install a `pow-only` bot policy, `autopilot.mode` `pause` or
+`adapt`, or an `ssh_gate` without a Lightning price. The last good config
+stays in force.
+
 ## Bot policies and MCP
 
 `settings.bot_policies` replaces the wall's bot policies. Left out, the

@@ -1,7 +1,7 @@
 // Spikes402 SSH-gating page script, served at /.spikes402/ssh.js.
 (function () {
   "use strict";
-  var WORKER = "__WORKER__", POW_WORKER = "__POW_WORKER__";
+  var WORKER = "__WORKER__", POW_WORKER = "__POW_WORKER__", LIGHTNING_ONLY = __LIGHTNING_ONLY__;
   var form = document.getElementById("f");
   if (!form) return;
   var user = document.getElementById("user");
@@ -46,11 +46,21 @@
     return fetch("/.spikes402/ssh-redeem", { method: "POST", headers: { Authorization: auth }, credentials: "same-origin" }).then(asJSON);
   }
 
+  if (LIGHTNING_ONLY) {
+    var solveBtn = document.getElementById("solve");
+    if (solveBtn) solveBtn.hidden = true;
+    if (payBtn) { payBtn.hidden = false; payBtn.textContent = "Pay with Lightning"; }
+  }
+
   form.addEventListener("submit", function (e) {
     e.preventDefault();
     var name = (user.value || "").trim();
     if (!name) { say("Enter the SSH username."); return; }
     stop();
+    if (LIGHTNING_ONLY) {
+      if (payBtn) payBtn.click();
+      return;
+    }
     say("Asking for a challenge…");
     post("/.spikes402/ssh-challenge", { username: name }).then(function (res) {
       if (!res.ok || !res.body.challenge) { say("Could not get a challenge (" + (res.body.error || res.status) + ")."); return; }
@@ -73,6 +83,7 @@
     say("Asking for an invoice…");
     post("/.spikes402/ssh-invoice", { username: name }).then(function (res) {
       if (res.status === 503 && res.body && res.body.challenge) { say(res.body.problem || "No invoice right now; compute the proof instead."); return; }
+      if (res.status === 503) { say("Temporarily unavailable. Please retry shortly."); return; }
       if (!res.ok || !res.body.invoice) { say("Could not get an invoice (" + (res.body.error || res.status) + ")."); return; }
       paybox.hidden = false;
       invoice.textContent = res.body.invoice;

@@ -218,6 +218,24 @@ func (g *Gate) serveSSHChallenge(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
+	if g.opt.PowDisabled {
+		if g.live.Load().Paused || g.sshPrice(LoginBaseLevel) <= 0 {
+			w.Header().Set("Retry-After", itoaWait(invoiceUnavailableWait))
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		level := g.ssh.Level(g.loginAccount(user), g.loginNetwork(r), now)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(struct {
+			Error      string `json:"error"`
+			Level      int    `json:"level"`
+			PriceSats  int64  `json:"price_sats"`
+			PayInstead string `json:"pay_instead"`
+			Usage      string `json:"usage"`
+		}{"SSH payment required", level, g.sshPrice(level), SSHInvoicePath,
+			`POST ` + SSHInvoicePath + ` for a Lightning invoice, pay it, then POST ` + SSHRedeemPath + ` with "Authorization: L402 <challenge>:<preimage>"`})
+		return
+	}
 	ch, err := g.newSSHChallenge(g.loginAccount(user), g.loginNetwork(r), ip)
 	if err != nil {
 		http.Error(w, "busy", http.StatusServiceUnavailable)
@@ -248,6 +266,10 @@ func (g *Gate) serveSSHRedeem(w http.ResponseWriter, r *http.Request) {
 	var c claims
 	switch strings.ToUpper(kind) {
 	case "POW":
+		if g.opt.PowDisabled {
+			http.Error(w, errPoWOff.Error(), http.StatusForbidden)
+			return
+		}
 		c, err = g.checkSSHWork(r, rest, ip)
 	case "L402":
 		c, err = g.checkSSHPay(r, rest, ip)
@@ -398,6 +420,10 @@ func (g *Gate) serveSSHReserved(w http.ResponseWriter, r *http.Request) {
 	case SSHPagePath:
 		g.serveSSHPage(w, r)
 	case SSHScriptPath:
+		if g.opt.PowDisabled {
+			serveScript(w, r, sshJSPayOnly)
+			return
+		}
 		serveScript(w, r, sshJS)
 	case SSHChallengePath:
 		g.serveSSHChallenge(w, r)
@@ -424,13 +450,20 @@ var (
 	//go:embed assets/ssh.js
 	sshJSTemplate string
 	//go:embed assets/ssh.html
-	sshPageHTML string
-	sshJS       string
+	sshPageHTML  string
+	sshJS        string
+	sshJSPayOnly string
 )
 
 func init() {
 	sshJS = strings.NewReplacer(
 		"__WORKER__", Argon2idWorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(argon2idWorkerJS))[:6]),
 		"__POW_WORKER__", WorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(powWorkerJS))[:6]),
+		"__LIGHTNING_ONLY__", "false",
+	).Replace(sshJSTemplate)
+	sshJSPayOnly = strings.NewReplacer(
+		"__WORKER__", Argon2idWorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(argon2idWorkerJS))[:6]),
+		"__POW_WORKER__", WorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(powWorkerJS))[:6]),
+		"__LIGHTNING_ONLY__", "true",
 	).Replace(sshJSTemplate)
 }

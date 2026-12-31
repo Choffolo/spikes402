@@ -25,6 +25,12 @@ func TestExampleConfigLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !c.PoWOn() {
+		t.Fatal("example config must keep proof-of-work on")
+	}
+	if lo, err := Load("../../config.lightning-only.example.json"); err != nil || lo.PoWOn() {
+		t.Fatalf("lightning-only example: on=%v err=%v", lo.PoWOn(), err)
+	}
 	if c.Listen != "127.0.0.1:8402" || c.PriceSats != 2 || c.PowSecondsPerSat != 5 || c.PoW(c.PriceSats).Difficulty != 24 || c.WallMode != "pow_first" || c.ChallengeTTLSeconds != 600 || c.PassTTL() != 10*time.Second ||
 		c.ChallengesPerMinute != 30 || c.MaxInvoicesPerMinute != 300 || c.MaxPendingInvoices != 10_000 || c.ClientIPHeader != "" {
 		t.Fatalf("unexpected defaults: %+v", c)

@@ -48,36 +48,40 @@ func checkPathPattern(what, p string, caseSensitive bool) error {
 
 // Config is the content of the configuration file. See config.example.json.
 type Config struct {
-	Listen               string                  `json:"listen"`                                    // address to listen on, default ":8402" ("127.0.0.1:8402" with the fake backend)
-	Origin               string                  `json:"origin"`                                    // website to protect, e.g. "http://localhost:8080"
-	PriceSats            int64                   `json:"price_sats"`                                // default price per request in sats
-	Protect              []string                `json:"protect"`                                   // path patterns that require payment
-	Prices               []gate.PriceRule        `json:"prices,omitempty"`                          // optional per-path prices; first match wins
-	Surge                gate.SurgeConfig        `json:"surge,omitempty"`                           // optional demand-based price multiplier, off by default
-	Previews             []gate.PreviewRule      `json:"previews,omitempty"`                        // optional teaser of a protected page on its 402 page; first match wins
-	WallMode             string                  `json:"wall_mode,omitempty"`                       // "" = default two-door page; "pow_first" starts the puzzle automatically
-	LoginRoutes          []gate.LoginRoute       `json:"login_routes,omitempty"`                    // login endpoints: every attempt costs escalating Argon2id work
-	LoginSurge           *[2]int                 `json:"login_surge_failures_per_minute,omitempty"` // site-wide failed logins per minute for +1 and +2 levels, default [100, 1000]
-	LoginPrice           *gate.LoginPrice        `json:"login_price,omitempty"`                     // paying instead of the login proof-of-work (routes may override)
-	LoginInvoiceLimits   gate.LoginInvoiceLimits `json:"login_invoice_limits,omitempty"`            // invoices for login payments; 0: default
-	SSHGate              *gate.SSHGate           `json:"ssh_gate,omitempty"`                        // SSH knock-to-allow; off until set, see contrib/ssh-gating
-	MCPRoutes            []gate.MCPRoute         `json:"mcp_routes,omitempty"`                      // Streamable HTTP MCP endpoints; one payment or proof per gated call
-	PowSecondsPerSat     float64                 `json:"pow_seconds_per_sat"`                       // CPU-core seconds of work per sat, default 10
-	PowDifficulty        int                     `json:"pow_difficulty"`                            // 0 = derived from price and pow_seconds_per_sat
-	PowAlgorithm         string                  `json:"pow_algorithm"`                             // "sha256d" (default) or "argon2id"
-	Argon2MemoryMiB      int                     `json:"argon2_memory_mib"`                         // argon2id memory per attempt, default 16
-	Argon2MaxMemoryMiB   int                     `json:"argon2_max_memory_mib"`                     // concurrent Argon2id checks, default 256
-	ChallengeTTLSeconds  int                     `json:"challenge_ttl_seconds"`                     // default 600
-	PassTTLSeconds       *int                    `json:"pass_ttl_seconds"`                          // default 10; 0 = no pass; max 60
-	ChallengesPerMinute  int                     `json:"challenges_per_minute"`                     // per client, default 30
-	MaxInvoicesPerMinute int                     `json:"max_invoices_per_minute"`                   // all clients together, default 300
-	MaxPendingInvoices   int                     `json:"max_pending_invoices"`                      // default 10000
-	ClientIPHeader       string                  `json:"client_ip_header"`                          // e.g. "X-Forwarded-For", default "" (use the TCP address)
-	TrustedProxies       []string                `json:"trusted_proxies"`                           // IPs/CIDRs allowed to set forwarding and client_ip_header
-	PreserveHost         bool                    `json:"preserve_host"`                             // send the public Host to the origin (trusted proxies only)
-	SecretKey            string                  `json:"secret_key"`                                // or env SPIKES402_SECRET_KEY
-	StateDir             string                  `json:"state_dir"`                                 // spent tokens and withdrawal intents; default "<config dir>/state"
-	Lightning            Lightning               `json:"lightning"`
+	Listen             string                  `json:"listen"`                                    // address to listen on, default ":8402" ("127.0.0.1:8402" with the fake backend)
+	Origin             string                  `json:"origin"`                                    // website to protect, e.g. "http://localhost:8080"
+	PriceSats          int64                   `json:"price_sats"`                                // default price per request in sats
+	Protect            []string                `json:"protect"`                                   // path patterns that require payment
+	Prices             []gate.PriceRule        `json:"prices,omitempty"`                          // optional per-path prices; first match wins
+	Surge              gate.SurgeConfig        `json:"surge,omitempty"`                           // optional demand-based price multiplier, off by default
+	Previews           []gate.PreviewRule      `json:"previews,omitempty"`                        // optional teaser of a protected page on its 402 page; first match wins
+	WallMode           string                  `json:"wall_mode,omitempty"`                       // "" = default two-door page; "pow_first" starts the puzzle automatically
+	LoginRoutes        []gate.LoginRoute       `json:"login_routes,omitempty"`                    // login endpoints: every attempt costs escalating Argon2id work
+	LoginSurge         *[2]int                 `json:"login_surge_failures_per_minute,omitempty"` // site-wide failed logins per minute for +1 and +2 levels, default [100, 1000]
+	LoginPrice         *gate.LoginPrice        `json:"login_price,omitempty"`                     // paying instead of the login proof-of-work (routes may override)
+	LoginInvoiceLimits gate.LoginInvoiceLimits `json:"login_invoice_limits,omitempty"`            // invoices for login payments; 0: default
+	SSHGate            *gate.SSHGate           `json:"ssh_gate,omitempty"`                        // SSH knock-to-allow; off until set, see contrib/ssh-gating
+	MCPRoutes          []gate.MCPRoute         `json:"mcp_routes,omitempty"`                      // Streamable HTTP MCP endpoints; one payment or proof per gated call
+	// PowEnabled is proof-of-work as a way through. Nil or true (the
+	// default) keeps pay-or-PoW. False is Lightning-only: gated surfaces
+	// accept a payment and nothing else. Config file only.
+	PowEnabled           *bool     `json:"pow_enabled,omitempty"`
+	PowSecondsPerSat     float64   `json:"pow_seconds_per_sat"`     // CPU-core seconds of work per sat, default 10
+	PowDifficulty        int       `json:"pow_difficulty"`          // 0 = derived from price and pow_seconds_per_sat
+	PowAlgorithm         string    `json:"pow_algorithm"`           // "sha256d" (default) or "argon2id"
+	Argon2MemoryMiB      int       `json:"argon2_memory_mib"`       // argon2id memory per attempt, default 16
+	Argon2MaxMemoryMiB   int       `json:"argon2_max_memory_mib"`   // concurrent Argon2id checks, default 256
+	ChallengeTTLSeconds  int       `json:"challenge_ttl_seconds"`   // default 600
+	PassTTLSeconds       *int      `json:"pass_ttl_seconds"`        // default 10; 0 = no pass; max 60
+	ChallengesPerMinute  int       `json:"challenges_per_minute"`   // per client, default 30
+	MaxInvoicesPerMinute int       `json:"max_invoices_per_minute"` // all clients together, default 300
+	MaxPendingInvoices   int       `json:"max_pending_invoices"`    // default 10000
+	ClientIPHeader       string    `json:"client_ip_header"`        // e.g. "X-Forwarded-For", default "" (use the TCP address)
+	TrustedProxies       []string  `json:"trusted_proxies"`         // IPs/CIDRs allowed to set forwarding and client_ip_header
+	PreserveHost         bool      `json:"preserve_host"`           // send the public Host to the origin (trusted proxies only)
+	SecretKey            string    `json:"secret_key"`              // or env SPIKES402_SECRET_KEY
+	StateDir             string    `json:"state_dir"`               // spent tokens and withdrawal intents; default "<config dir>/state"
+	Lightning            Lightning `json:"lightning"`
 
 	// Paused is slow mode: protected paths stay protected, no new invoices
 	// are created, and every puzzle is made at least PausedPoWDifficulty
@@ -338,7 +342,7 @@ func (c *Config) complete() error {
 	if c.PowSecondsPerSat < 0 {
 		return errors.New(`"pow_seconds_per_sat" must be positive`)
 	}
-	if c.PowSecondsPerSat < MinPowSecondsPerSat && !c.UnsafeAllowDangerousConfig {
+	if c.PoWOn() && c.PowSecondsPerSat < MinPowSecondsPerSat && !c.UnsafeAllowDangerousConfig {
 		return fmt.Errorf(`"pow_seconds_per_sat" must be at least %g (one CPU-core second per sat) so proof-of-work cannot be switched off; set "unsafe_allow_dangerous_config": true if you really mean a lower value`, MinPowSecondsPerSat)
 	}
 	if err := c.Autopilot.Validate(); err != nil {
@@ -445,6 +449,9 @@ func (c *Config) complete() error {
 	}
 	if c.SecretKey != "" && len(c.SecretKey) < 32 {
 		return errors.New(`"secret_key" must be at least 32 characters (try: openssl rand -hex 32)`)
+	}
+	if err := c.checkLightningOnly(); err != nil {
+		return err
 	}
 	switch c.Lightning.Backend {
 	case "fake":
@@ -723,6 +730,75 @@ func (c *Config) IdentifyBotsOn() bool {
 	return c.IdentifyBots == nil || *c.IdentifyBots
 }
 
+// PoWOn reports whether proof-of-work is a way through. Omitted
+// pow_enabled means on, so existing installs keep pay-or-PoW.
+func (c *Config) PoWOn() bool {
+	return c == nil || c.PowEnabled == nil || *c.PowEnabled
+}
+
+// checkLightningOnly refuses combinations that only make sense with
+// proof-of-work, and requires a Lightning price wherever PoW was the
+// remaining door. PoW tuning keys are left as they are: they are unused
+// while pow_enabled is false (main logs a warning).
+func (c *Config) checkLightningOnly() error {
+	if c.PoWOn() {
+		return nil
+	}
+	if c.Lightning.Backend == "" {
+		return errors.New(`"pow_enabled" is false: "lightning.backend" is required`)
+	}
+	if c.WallMode == gate.WallModePowFirst {
+		return errors.New(`"pow_enabled" is false: "wall_mode" cannot be "pow_first"`)
+	}
+	switch c.Autopilot.Effective().Mode {
+	case gate.AutopilotPause, gate.AutopilotAdapt:
+		return fmt.Errorf(`"pow_enabled" is false: "autopilot.mode" cannot be %q`, c.Autopilot.Effective().Mode)
+	}
+	for k, p := range c.BotPolicies {
+		if p.Action == gate.ActionPoWOnly {
+			return fmt.Errorf(`"pow_enabled" is false: bot_policies %q action "pow-only" needs proof-of-work`, k)
+		}
+	}
+	if len(c.LoginRoutes) > 0 {
+		if c.LoginPrice == nil || c.LoginPrice.BaseSats < 1 {
+			return errors.New(`"pow_enabled" is false: "login_routes" need "login_price" with base_sats at least 1`)
+		}
+		for i, r := range c.LoginRoutes {
+			if r.Price != nil && r.Price.BaseSats < 1 {
+				return fmt.Errorf(`"pow_enabled" is false: login_routes[%d].price needs base_sats at least 1`, i)
+			}
+		}
+	}
+	if c.SSHGate != nil && (c.SSHGate.Price == nil || c.SSHGate.Price.BaseSats < 1) {
+		return errors.New(`"pow_enabled" is false: "ssh_gate" needs a Lightning "price" with base_sats at least 1`)
+	}
+	return nil
+}
+
+// CheckDroverSettings refuses a signed Drover config that would combine
+// with this wall's pow_enabled=false into a PoW-only state. The caller
+// keeps the last good config.
+func (c *Config) CheckDroverSettings(s drover.Settings) error {
+	if c.PoWOn() {
+		return nil
+	}
+	if s.Autopilot != nil {
+		switch s.Autopilot.Mode {
+		case gate.AutopilotPause, gate.AutopilotAdapt:
+			return fmt.Errorf(`"pow_enabled" is false: signed autopilot.mode %q needs proof-of-work`, s.Autopilot.Mode)
+		}
+	}
+	for k, p := range s.BotPolicies {
+		if p.Action == string(gate.ActionPoWOnly) {
+			return fmt.Errorf(`"pow_enabled" is false: signed bot_policies %q action "pow-only" needs proof-of-work`, k)
+		}
+	}
+	if s.SSHGate != nil && (s.SSHGate.Price == nil || *s.SSHGate.Price < 1) {
+		return errors.New(`"pow_enabled" is false: signed ssh_gate needs a Lightning price`)
+	}
+	return nil
+}
+
 // Bots returns the list of known bots to check.
 func (c *Config) Bots() []botid.Bot {
 	if c.KnownBots != nil {
@@ -836,6 +912,7 @@ type Public struct {
 	Surge                gate.SurgeConfig       `json:"surge"`
 	Paused               bool                   `json:"paused"`
 	PausedPoWDifficulty  int                    `json:"paused_pow_difficulty"` // in force when paused (the default if unset)
+	PowEnabled           bool                   `json:"pow_enabled"`           // false: Lightning only; config file only
 	Autopilot            gate.Autopilot         `json:"autopilot"`             // with defaults filled in
 	WallMode             string                 `json:"wall_mode,omitempty"`
 	PowAlgorithm         string                 `json:"pow_algorithm"`
@@ -866,6 +943,7 @@ func (c *Config) Public() Public {
 		CurrentPoW: c.PoW(c.PriceSats), ChallengeTTLSeconds: c.ChallengeTTLSeconds, PassTTLSeconds: int(c.PassTTL() / time.Second), ChallengesPerMinute: c.ChallengesPerMinute,
 		MaxInvoicesPerMinute: c.MaxInvoicesPerMinute, MaxPendingInvoices: c.MaxPendingInvoices,
 		IdentifyBots: c.IdentifyBotsOn(), BotPolicies: c.BotPolicies, LightningBackend: c.Lightning.Backend,
+		PowEnabled: c.PoWOn(),
 		AICanApply: c.Admin.AICanApply, VisitorIPs: c.Admin.VisitorIPs, WithdrawEnabled: c.Withdraw.Enabled,
 		Editable: []string{"price_sats", "prices", "protect", "pow_seconds_per_sat", "challenges_per_minute", "bot_policies", "paused", "paused_pow_difficulty", "autopilot"},
 	}

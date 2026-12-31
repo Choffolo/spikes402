@@ -25,6 +25,9 @@ type Settings struct {
 	Surge               SurgeConfig
 }
 
+// PowDisabled reports whether this gate is Lightning-only.
+func (g *Gate) PowDisabled() bool { return g.opt.PowDisabled }
+
 // Settings returns the settings in force. Do not modify the Policies map.
 func (g *Gate) Settings() Settings { return *g.live.Load() }
 

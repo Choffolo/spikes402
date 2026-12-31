@@ -139,3 +139,8 @@ someone else.
 Invoice rate limits stay on by default: 30 challenges per client per
 minute, 300 invoices per minute, at most 10,000 pending invoices. Leave
 them in place so the node cannot be flooded with invoice requests.
+
+To run Lightning-only (no proof-of-work fallback), set `"pow_enabled": false`
+once phoenixd is in place. When the node is down or an invoice cap is hit,
+visitors get `503` instead of a puzzle. See
+[Lightning-only mode](../README.md#lightning-only-mode).
