@@ -408,6 +408,29 @@ func mcpCall(g *gate.Gate, method, tool string) *httptest.ResponseRecorder {
 	return doGate(g, http.MethodPost, "/mcp", "1.2.3.4", "", body, map[string]string{"Content-Type": "application/json"})
 }
 
+func TestApplyDroverLightningOnlyRejectsPoWSettings(t *testing.T) {
+	g := applyGate(t, gate.Options{PowDisabled: true, PriceSats: 10})
+	before := g.Settings().PriceSats
+	d := droverVer(1)
+	price := 99
+	d.Config.Settings.PriceSats = &price
+	d.Config.Settings.BotPolicies = map[string]drover.BotPolicy{"unknown": {Action: "pow-only"}}
+	applyDrover(g, d)
+	if g.Settings().PriceSats != before {
+		t.Fatalf("incompatible signed config was applied: price %d", g.Settings().PriceSats)
+	}
+	if g.Settings().Policies["unknown"].Action == gate.ActionPoWOnly {
+		t.Fatal("pow-only policy applied on a Lightning-only wall")
+	}
+
+	d = droverVer(2)
+	d.Config.Settings.PriceSats = &price
+	applyDrover(g, d)
+	if g.Settings().PriceSats != 99 {
+		t.Fatalf("compatible signed config not applied: %d", g.Settings().PriceSats)
+	}
+}
+
 func challengeSats(t *testing.T, rec *httptest.ResponseRecorder) int64 {
 	t.Helper()
 	if rec.Code != http.StatusPaymentRequired {

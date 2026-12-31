@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -79,6 +80,10 @@ func handlePull(g *gate.Gate, ap *autopilot, now time.Time, d drover.Decision, e
 		applyDrover(g, d)
 		return "ok"
 	}
+	if errors.Is(err, drover.ErrIncompatible) {
+		log.Printf("drover: %v (keeping last good config)", err)
+		return status
+	}
 	if d.Prudent && status != "prudent" {
 		applyDrover(g, d)
 		ap.reassert()
@@ -98,6 +103,10 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 		return
 	}
 	s := d.Config.Settings
+	if err := droverFitsWall(g, s); err != nil {
+		log.Printf("drover: signed config ignored: %v", err)
+		return
+	}
 	live := g.Settings()
 	if s.PriceSats != nil && *s.PriceSats >= 1 {
 		live.PriceSats = int64(*s.PriceSats)
@@ -172,6 +181,29 @@ func botPolicies(in map[string]drover.BotPolicy) (map[string]gate.Policy, error)
 		out[k] = gp
 	}
 	return out, nil
+}
+
+// droverFitsWall refuses a signed config that would leave a Lightning-only
+// wall with a proof-of-work-only setting. Nothing from that config is applied.
+func droverFitsWall(g *gate.Gate, s drover.Settings) error {
+	if !g.PowDisabled() {
+		return nil
+	}
+	if a := s.Autopilot; a != nil {
+		switch a.Mode {
+		case gate.AutopilotPause, gate.AutopilotAdapt:
+			return fmt.Errorf(`"pow_enabled" is false: signed autopilot.mode %q needs proof-of-work`, a.Mode)
+		}
+	}
+	for k, p := range s.BotPolicies {
+		if p.Action == string(gate.ActionPoWOnly) {
+			return fmt.Errorf(`"pow_enabled" is false: signed bot_policies %q action "pow-only" needs proof-of-work`, k)
+		}
+	}
+	if s.SSHGate != nil && (s.SSHGate.Price == nil || *s.SSHGate.Price < 1) {
+		return fmt.Errorf(`"pow_enabled" is false: signed ssh_gate needs a Lightning price`)
+	}
+	return nil
 }
 
 func toGateSSH(g *drover.SSHGate) *gate.SSHGate {

@@ -34,7 +34,7 @@
     var method = (s && s.getAttribute("formmethod")) || form.getAttribute("method") || "GET";
     return { method: method.toUpperCase(), path: new URL(action, location.href).pathname };
   }
-  var WORKER = "__WORKER__", POW_WORKER = "__POW_WORKER__";
+  var WORKER = "__WORKER__", POW_WORKER = "__POW_WORKER__", LIGHTNING_ONLY = __LIGHTNING_ONLY__;
 
   // run starts one worker and resolves with the first nonce it finds. It
   // adds to each list a function that stops the worker (and rejects).
@@ -213,6 +213,10 @@
         j.until = Date.parse(ch.expires_at) - 10000;
         offerPay(ch);
         if (job !== j) throw new Error("replaced");
+        if (LIGHTNING_ONLY || !ch.challenge) {
+          j.payOnly = true;
+          return "";
+        }
         return solve(ch, j);
       });
       var j = job = { key: key, until: Date.now() + 110000, proof: proof, kills: [] };
@@ -235,12 +239,18 @@
       var proof = start(submitter), mine = job;
       if (!proof) return;
       busy = true;
-      status.textContent = textWorking;
+      status.textContent = LIGHTNING_ONLY ? "Pay to try this login." : textWorking;
       proof.then(function (p) {
+        if (!p) {
+          busy = false;
+          pay();
+          return null;
+        }
         return fetch("/.spikes402/login-redeem", {
           method: "POST", headers: { Authorization: "PoW " + p }, credentials: "same-origin", cache: "no-store"
         });
       }).then(function (r) {
+        if (!r) return;
         if (job === mine) job = null; // one proof per attempt
         if (r.status !== 204) throw new Error("proof refused (" + r.status + ")");
         status.textContent = "";

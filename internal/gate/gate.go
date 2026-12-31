@@ -129,6 +129,10 @@ type Options struct {
 	// path is gated even when it is not in Protect. Validate with
 	// CheckMCPRoutes. Empty means the feature is off.
 	MCPRoutes []MCPRoute
+
+	// PowDisabled turns proof-of-work off: Lightning is the only way
+	// through. The zero value keeps pay-or-PoW, matching existing installs.
+	PowDisabled bool
 }
 
 // PriceRule maps a path pattern (same syntax as Protect) to a price.
@@ -377,7 +381,7 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			redeem := r.Header.Get(RedeemHeader)
 			r.Header.Del(RedeemHeader)
 			if redeem == redeemCookie && r.Method == http.MethodGet {
-				g.issuePass(w, r, c.ID) // the page navigates next; the origin is not called yet
+				g.issuePass(w, r, c.ID, !strings.EqualFold(scheme, "PoW")) // the page navigates next; the origin is not called yet
 				return
 			}
 			g.deliver(w, r, c.ID, c.PaymentHash, scheme)
@@ -609,7 +613,14 @@ var (
 	errBadProof     = errors.New("wrong preimage or proof-of-work solution")
 	errReplay       = errors.New("token already used")
 	errScheme       = errors.New("unsupported Authorization scheme (use L402 or PoW)")
+	errPoWOff       = errors.New("proof-of-work is disabled")
 )
+
+// invoiceUnavailableWait is the Retry-After on a 503 when Lightning-only
+// mode cannot issue an invoice. Limits themselves are unchanged.
+const invoiceUnavailableWait = 15 * time.Second
+
+var errInvoiceUnavailable = errors.New("lightning invoice unavailable")
 
 // busyError asks the client to retry later instead of getting a new 402.
 type busyError struct {
@@ -705,6 +716,9 @@ func (g *Gate) check(r *http.Request, auth string, price int64) (claims, error) 
 			return claims{}, errBadProof
 		}
 	case "POW":
+		if g.opt.PowDisabled {
+			return claims{}, errPoWOff
+		}
 		// The work was priced when the token was issued; it must still cover
 		// today's price. (A token without a price, from an older version, never does.)
 		if c.PriceSats < price {
@@ -830,10 +844,17 @@ func (g *Gate) challenge(w http.ResponseWriter, r *http.Request, set *Settings, 
 		g.surge.hit(g.groupOf(r.URL.Path, set), now, g.underPressure())
 	}
 
+	if g.opt.PowDisabled && set.Paused {
+		// Slow mode without proof-of-work: no invoice, and never free.
+		g.observe(r, class, OutcomeBusy, 0)
+		g.writeUnavailable(w, r, "temporarily unavailable")
+		return
+	}
+
 	// Same client, same page, offer still fresh: hand it out again rather
 	// than creating another invoice.
 	o, ok := g.pending.get(key, now, g.opt.ChallengeTTL/2)
-	if !ok || g.spent.has(spentKey("PoW", o.id)) || g.spent.has(spentKey("L402", o.id)) {
+	if !ok || g.spent.has(spentKey("PoW", o.id)) || g.spent.has(spentKey("L402", o.id)) || (g.opt.PowDisabled && o.invoice == "") {
 		var err error
 		p, ttl := set.PoW(price), g.opt.ChallengeTTL
 		if set.Paused {
@@ -843,6 +864,11 @@ func (g *Gate) challenge(w http.ResponseWriter, r *http.Request, set *Settings, 
 			p, ttl, powOnly = pausedParams(set, p), PausedChallengeTTL, true
 		}
 		if o, err = g.newOffer(r, now, key, p, price, powOnly, ttl); err != nil {
+			if errors.Is(err, errInvoiceUnavailable) {
+				g.observe(r, class, OutcomeBusy, 0)
+				g.writeUnavailable(w, r, "temporarily unavailable")
+				return
+			}
 			if mcpJSONChallenge(r) {
 				writeMCPError(w, http.StatusInternalServerError, "internal error")
 			} else {
@@ -876,16 +902,26 @@ func (g *Gate) newOffer(r *http.Request, now time.Time, key string, p pow.Params
 		c.PowAlg, c.PowMem = p.Algorithm, p.MemoryMiB
 	}
 
-	// Proof-of-work is always offered. An invoice only if the node may be
-	// called: not too many open invoices, within the global rate, node
-	// healthy, and the policy for this client allows it.
+	// With proof-of-work on, the puzzle is always offered. An invoice only
+	// if the node may be called: not too many open invoices, within the
+	// global rate, node healthy, and the policy for this client allows it.
+	// With proof-of-work off, a missing invoice is a 503, never a free pass
+	// and never a puzzle.
 	var invoice string
 	gotSlot := !powOnly && g.pending.reserve(now)
+	if g.opt.PowDisabled && !gotSlot {
+		g.nodeLog.printf(now, "spikes402: no invoice, Lightning-only: pending invoice cap")
+		return offer{}, errInvoiceUnavailable
+	}
 	if gotSlot {
 		inv, err := g.node.createInvoice(now, price, memo(resource(r)), g.opt.ChallengeTTL)
 		if err != nil {
 			g.pending.cancelReserve()
 			gotSlot = false
+			if g.opt.PowDisabled {
+				g.nodeLog.printf(now, "spikes402: no invoice, Lightning-only: %s", sanitize(err.Error()))
+				return offer{}, errInvoiceUnavailable
+			}
 			g.nodeLog.printf(now, "spikes402: no invoice, offering proof-of-work only: %s", sanitize(err.Error()))
 		} else {
 			c.PaymentHash = hex.EncodeToString(inv.PaymentHash[:])
@@ -951,19 +987,18 @@ func (g *Gate) writeChallenge(w http.ResponseWriter, r *http.Request, o offer, p
 			Claim:   ClaimPath,
 		}
 	}
-	h.Add("WWW-Authenticate", powHeader)
+	if !g.opt.PowDisabled {
+		h.Add("WWW-Authenticate", powHeader)
+	}
 	h.Set("Cache-Control", protectedCacheControl)
 	if jsonOnly {
-		body.PoW.Usage = `find nonce so that SHA256(SHA256(challenge + ":" + nonce)) has "difficulty" leading zero bits, then send "Spikes402-Authorization: PoW <challenge>:<nonce>" (or "Authorization: PoW ..." when Authorization is not a Bearer token)`
-		if o.pow.Algorithm == pow.Argon2id {
-			body.PoW.Usage = `find nonce so that Argon2id(password = challenge + ":" + nonce, salt = "spikes402-pow-v1", time = 1, memory = memory_mib MiB, threads = 1, 32 bytes) has "difficulty" leading zero bits, then send "Spikes402-Authorization: PoW <challenge>:<nonce>" (or "Authorization: PoW ..." when Authorization is not a Bearer token)`
+		if !g.opt.PowDisabled {
+			body.PoW.Usage = `find nonce so that SHA256(SHA256(challenge + ":" + nonce)) has "difficulty" leading zero bits, then send "Spikes402-Authorization: PoW <challenge>:<nonce>" (or "Authorization: PoW ..." when Authorization is not a Bearer token)`
+			if o.pow.Algorithm == pow.Argon2id {
+				body.PoW.Usage = `find nonce so that Argon2id(password = challenge + ":" + nonce, salt = "spikes402-pow-v1", time = 1, memory = memory_mib MiB, threads = 1, 32 bytes) has "difficulty" leading zero bits, then send "Spikes402-Authorization: PoW <challenge>:<nonce>" (or "Authorization: PoW ..." when Authorization is not a Bearer token)`
+			}
 		}
-		h.Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusPaymentRequired)
-		enc := json.NewEncoder(w)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		enc.Encode(body)
+		g.writeChallengeJSON(w, body)
 		return
 	}
 
@@ -975,13 +1010,48 @@ func (g *Gate) writeChallenge(w http.ResponseWriter, r *http.Request, o offer, p
 		if g.opt.PublicSiege != nil {
 			siege = SiegePagePath
 		}
-		writeHTML(w, body, template.URL(o.qr), g.opt.WallMode == WallModePowFirst, siege)
+		writeHTML(w, body, template.URL(o.qr), g.opt.WallMode == WallModePowFirst && !g.opt.PowDisabled, siege, g.opt.PowDisabled)
 		return
 	}
+	g.writeChallengeJSON(w, body)
+}
+
+func (g *Gate) writeChallengeJSON(w http.ResponseWriter, body challengeBody) {
+	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusPaymentRequired)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
+	if g.opt.PowDisabled {
+		enc.Encode(struct {
+			Error     string     `json:"error"`
+			Problem   string     `json:"problem,omitempty"`
+			Resource  string     `json:"resource"`
+			PriceSats int64      `json:"price_sats"`
+			ExpiresAt time.Time  `json:"expires_at"`
+			L402      *l402Offer `json:"l402,omitempty"`
+			Preview   *Preview   `json:"preview,omitempty"`
+		}{body.Error, body.Problem, body.Resource, body.PriceSats, body.ExpiresAt, body.L402, body.Preview})
+		return
+	}
 	enc.Encode(body)
+}
+
+// writeUnavailable is the Lightning-only fail-closed answer: 503, Retry-After,
+// never a puzzle and never a free pass.
+func (g *Gate) writeUnavailable(w http.ResponseWriter, r *http.Request, msg string) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(invoiceUnavailableWait.Seconds())))
+	w.Header().Set("Cache-Control", protectedCacheControl)
+	if mcpJSONChallenge(r) {
+		writeMCPError(w, http.StatusServiceUnavailable, msg)
+		return
+	}
+	if strings.Contains(r.Header.Get("Accept"), "text/html") {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprintf(w, "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Temporarily unavailable</title><p>%s. Please retry shortly.</p></html>", template.HTMLEscapeString(msg))
+		return
+	}
+	http.Error(w, msg, http.StatusServiceUnavailable)
 }

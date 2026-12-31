@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,7 +27,13 @@ type Client struct {
 	httpc   *http.Client
 	now     func() time.Time
 	groupID string
+	// Allow, if set, refuses a verified config before it is stored as
+	// last good. The last good config stays in force.
+	Allow func(SignedConfig) error
 }
+
+// ErrIncompatible is a verified signed config this wall must not apply.
+var ErrIncompatible = errors.New("drover: signed config is incompatible with this wall")
 
 // OpenClient reads the install token and public verify keys and builds a Client.
 // Secrets and keys are not logged.
@@ -116,6 +123,18 @@ func (c *Client) Pull(runningVersion int, status string) (Decision, error) {
 	var sc SignedConfig
 	if err := json.Unmarshal(raw, &sc); err != nil {
 		return Decision{}, err
+	}
+	if !Verify(sc, c.pubs) {
+		return Decision{Reason: "bad signature"}, ErrBadSignature
+	}
+	if c.Allow != nil {
+		if err := c.Allow(sc); err != nil {
+			d := Decision{Reason: err.Error()}
+			if last, ok := c.store.LastGood(); ok {
+				d.Config = last
+			}
+			return d, fmt.Errorf("%w: %v", ErrIncompatible, err)
+		}
 	}
 	return c.store.Accept(sc, c.pubs, c.cfg.InstanceID, c.groupID)
 }

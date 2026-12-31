@@ -24,6 +24,7 @@ type claims struct {
 	PowAlg      string `json:"alg,omitempty"`  // "" (sha256d) or "argon2id"
 	PowMem      int    `json:"mem,omitempty"`  // Argon2id memory in MiB
 	Kind        string `json:"k,omitempty"`    // "" for a challenge token, "pass" for the access cookie (see pass.go), "login" / "loginpass" (see login.go)
+	Paid        bool   `json:"paid,omitempty"` // pass / loginpass earned by Lightning; omitted means PoW (or an older issuer)
 	Acct        string `json:"acct,omitempty"` // login: keyed hash of the account
 	Net         string `json:"net,omitempty"`  // login: keyed hash of the client network
 	Level       int    `json:"lvl,omitempty"`  // login: level the work was priced at

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Optional Lightning-only mode: `"pow_enabled": false` makes L402 the only
+  way through on protected paths, MCP routes, login routes and the SSH
+  gate. Default installs are unchanged. When an invoice cannot be issued,
+  the answer is `503` with `Retry-After`, never a puzzle and never free.
+  Invoice limits are not relaxed. Login needs `login_price`; SSH needs
+  `ssh_gate.price`. Incompatible PoW-only settings are refused at startup.
+  `pow_enabled` is config-file only.
+
 ## 0.8.1
 
 - **Security.** The MCP gate treats a JSON-RPC body as a free discovery

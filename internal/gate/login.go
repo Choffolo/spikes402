@@ -544,6 +544,10 @@ func (g *Gate) serveLoginChallenge(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not a login route, or no username", http.StatusBadRequest)
 		return
 	}
+	if g.opt.PowDisabled {
+		g.writeLoginPayOffer(w, r, route, g.loginAccount(req.Username), http.StatusOK, "")
+		return
+	}
 	g.writeLoginChallenge(w, r, route, g.loginAccount(req.Username), http.StatusOK, "")
 }
 
@@ -577,6 +581,40 @@ func (g *Gate) sendLoginChallenge(w http.ResponseWriter, r *http.Request, route 
 	json.NewEncoder(w).Encode(ch)
 }
 
+// writeLoginPayOffer is the Lightning-only login answer: a price and
+// where to ask for an invoice, with no Argon2id puzzle.
+func (g *Gate) writeLoginPayOffer(w http.ResponseWriter, r *http.Request, route *LoginRoute, acct string, status int, problem string) {
+	if ok, wait := g.loginAllow(r, g.now()); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return
+	}
+	if g.live.Load().Paused {
+		w.Header().Set("Retry-After", itoaWait(invoiceUnavailableWait))
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	level := g.login.Level(acct, g.loginNetwork(r), g.now())
+	price := g.loginPrice(route, level)
+	if price <= 0 {
+		w.Header().Set("Retry-After", itoaWait(invoiceUnavailableWait))
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", protectedCacheControl)
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(struct {
+		Error      string `json:"error"`
+		Problem    string `json:"problem,omitempty"`
+		Level      int    `json:"level"`
+		PriceSats  int64  `json:"price_sats"`
+		PayInstead string `json:"pay_instead"`
+		Usage      string `json:"usage"`
+	}{"login payment required", problem, level, price, LoginInvoicePath,
+		`POST ` + LoginInvoicePath + ` for a Lightning invoice, pay it, then POST ` + LoginRedeemPath + ` with "Authorization: L402 <challenge>:<preimage>"`})
+}
+
 // serveLoginRedeem answers POST /.spikes402/login-redeem with
 // "Authorization: PoW <token>:<nonce>:<pre>" or, for a paid login
 // invoice, "L402 <token>[:<preimage>]": a valid proof or payment becomes
@@ -596,6 +634,10 @@ func (g *Gate) serveLoginRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	scheme, cred, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	paid := strings.EqualFold(scheme, "L402")
+	if g.opt.PowDisabled && strings.EqualFold(scheme, "PoW") {
+		http.Error(w, errPoWOff.Error(), http.StatusForbidden)
+		return
+	}
 	if !paid && !strings.EqualFold(scheme, "PoW") {
 		http.Error(w, errScheme.Error(), http.StatusBadRequest)
 		return
@@ -650,7 +692,7 @@ func (g *Gate) serveLoginRedeem(w http.ResponseWriter, r *http.Request) {
 	id := make([]byte, 16)
 	rand.Read(id)
 	pass, err := g.sign.sign(claims{ID: hex.EncodeToString(id), Resource: c.Resource, Expires: g.now().Add(loginPassTTL).Unix(),
-		Kind: "loginpass", Acct: c.Acct, Net: c.Net, Level: c.Level, PriceSats: c.PriceSats})
+		Kind: "loginpass", Acct: c.Acct, Net: c.Net, Level: c.Level, PriceSats: c.PriceSats, Paid: paid})
 	if err != nil {
 		http.Error(w, "internal error", http.StatusServiceUnavailable)
 		return
@@ -682,6 +724,12 @@ func writeLoginError(w http.ResponseWriter, err error, status int) {
 func (g *Gate) serveLogin(w http.ResponseWriter, r *http.Request, route *LoginRoute, passes map[string]string) {
 	w = noStore(w)
 
+	if g.opt.PowDisabled && g.live.Load().Paused {
+		w.Header().Set("Retry-After", itoaWait(invoiceUnavailableWait))
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
 	if r.ContentLength > loginMaxBody {
 		http.Error(w, "login request too large", http.StatusRequestEntityTooLarge)
 		return
@@ -703,14 +751,25 @@ func (g *Gate) serveLogin(w http.ResponseWriter, r *http.Request, route *LoginRo
 	scheme, cred, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	switch {
 	case strings.EqualFold(scheme, "PoW"):
+		if g.opt.PowDisabled {
+			http.Error(w, errPoWOff.Error(), http.StatusForbidden)
+			return
+		}
 		c, err = g.checkLoginWork(r, cred, resHash, acct, net)
 		r.Header.Del("Authorization") // ours, not the origin's
 	case passes[loginPassCookie] != "":
 		c, err = g.checkLoginClaims(passes[loginPassCookie], "loginpass", resHash, acct, net)
+		if err == nil && g.opt.PowDisabled && !c.Paid {
+			err = errPoWOff
+		}
 		if err == nil {
 			err = g.spent.use(loginSpentKey(c.ID), time.Unix(c.Expires, 0), g.now())
 		}
 	default:
+		if g.opt.PowDisabled {
+			g.writeLoginPayOffer(w, r, route, acct, http.StatusPaymentRequired, "")
+			return
+		}
 		g.writeLoginChallenge(w, r, route, acct, http.StatusPaymentRequired, "")
 		return
 	}
@@ -724,6 +783,10 @@ func (g *Gate) serveLogin(w http.ResponseWriter, r *http.Request, route *LoginRo
 		var busy *busyError
 		if errors.As(err, &busy) || errors.Is(err, errBusy) || errors.Is(err, persist.ErrSharedUnreachable) {
 			writeLoginError(w, err, 0)
+			return
+		}
+		if g.opt.PowDisabled {
+			g.writeLoginPayOffer(w, r, route, acct, http.StatusPaymentRequired, err.Error())
 			return
 		}
 		g.writeLoginChallenge(w, r, route, acct, http.StatusPaymentRequired, err.Error())
@@ -1077,6 +1140,12 @@ var (
 	loginJS = strings.NewReplacer(
 		"__WORKER__", Argon2idWorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(argon2idWorkerJS))[:6]),
 		"__POW_WORKER__", workerSrc,
+		"__LIGHTNING_ONLY__", "false",
+	).Replace(loginJSTemplate)
+	loginJSPayOnly = strings.NewReplacer(
+		"__WORKER__", Argon2idWorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(argon2idWorkerJS))[:6]),
+		"__POW_WORKER__", workerSrc,
+		"__LIGHTNING_ONLY__", "true",
 	).Replace(loginJSTemplate)
 )
 
@@ -1087,8 +1156,16 @@ func (g *Gate) serveLoginReserved(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case LoginScriptPath:
+		if g.opt.PowDisabled {
+			serveScript(w, r, loginJSPayOnly)
+			return
+		}
 		serveScript(w, r, loginJS)
 	case Argon2idWorkerPath:
+		if g.opt.PowDisabled {
+			http.NotFound(w, r)
+			return
+		}
 		serveScript(w, r, argon2idWorkerJS)
 	case LoginChallengePath:
 		g.serveLoginChallenge(w, r)

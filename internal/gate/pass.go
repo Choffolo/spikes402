@@ -42,15 +42,16 @@ const (
 // that passes for different pages do not replace each other.
 func passName(resHash string) string { return passPrefix + resHash[:8] }
 
-// issuePass sets the pass cookie for the resource of r.
-func (g *Gate) issuePass(w http.ResponseWriter, r *http.Request, id string) {
-	g.issuePassFor(w, r, id, hashResource(resource(r)))
+// issuePass sets the pass cookie for the resource of r. paid is true when
+// the proof that bought the pass was a Lightning payment.
+func (g *Gate) issuePass(w http.ResponseWriter, r *http.Request, id string, paid bool) {
+	g.issuePassFor(w, r, id, hashResource(resource(r)), paid)
 }
 
 // issuePassFor sets the pass cookie for a resource hash (for example the
 // one already stored in a 402 token). The cookie path is / so a claim
 // at /.spikes402/claim can unlock the original page.
-func (g *Gate) issuePassFor(w http.ResponseWriter, r *http.Request, id, resHash string) {
+func (g *Gate) issuePassFor(w http.ResponseWriter, r *http.Request, id, resHash string, paid bool) {
 	w.Header().Set("Cache-Control", protectedCacheControl)
 	ttl := g.opt.PassTTL
 	if ttl <= 0 {
@@ -58,7 +59,7 @@ func (g *Gate) issuePassFor(w http.ResponseWriter, r *http.Request, id, resHash 
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	pass, err := g.sign.sign(claims{ID: id, Resource: resHash, Expires: g.now().Add(ttl).Unix(), Kind: "pass"})
+	pass, err := g.sign.sign(claims{ID: id, Resource: resHash, Expires: g.now().Add(ttl).Unix(), Kind: "pass", Paid: paid})
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -76,7 +77,15 @@ func (g *Gate) validPass(value, resHash string) bool {
 		return false
 	}
 	c, err := g.sign.verify(value)
-	return err == nil && c.Kind == "pass" && c.Resource == resHash && g.now().Unix() < c.Expires
+	if err != nil || c.Kind != "pass" || c.Resource != resHash || g.now().Unix() >= c.Expires {
+		return false
+	}
+	// Lightning-only: a pass without the paid marker was earned by PoW
+	// (or issued before the marker existed) and is refused.
+	if g.opt.PowDisabled && !c.Paid {
+		return false
+	}
+	return true
 }
 
 // takePassCookies removes our pass cookies from r (the origin never sees

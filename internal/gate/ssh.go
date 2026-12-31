@@ -218,6 +218,24 @@ func (g *Gate) serveSSHChallenge(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
+	if g.opt.PowDisabled {
+		if g.live.Load().Paused || g.sshPrice(LoginBaseLevel) <= 0 {
+			w.Header().Set("Retry-After", itoaWait(invoiceUnavailableWait))
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		level := g.ssh.Level(g.loginAccount(user), g.loginNetwork(r), now)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(struct {
+			Error      string `json:"error"`
+			Level      int    `json:"level"`
+			PriceSats  int64  `json:"price_sats"`
+			PayInstead string `json:"pay_instead"`
+			Usage      string `json:"usage"`
+		}{"SSH payment required", level, g.sshPrice(level), SSHInvoicePath,
+			`POST ` + SSHInvoicePath + ` for a Lightning invoice, pay it, then POST ` + SSHRedeemPath + ` with "Authorization: L402 <challenge>:<preimage>"`})
+		return
+	}
 	ch, err := g.newSSHChallenge(g.loginAccount(user), g.loginNetwork(r), ip)
 	if err != nil {
 		http.Error(w, "busy", http.StatusServiceUnavailable)
@@ -248,6 +266,10 @@ func (g *Gate) serveSSHRedeem(w http.ResponseWriter, r *http.Request) {
 	var c claims
 	switch strings.ToUpper(kind) {
 	case "POW":
+		if g.opt.PowDisabled {
+			http.Error(w, errPoWOff.Error(), http.StatusForbidden)
+			return
+		}
 		c, err = g.checkSSHWork(r, rest, ip)
 	case "L402":
 		c, err = g.checkSSHPay(r, rest, ip)
@@ -398,6 +420,10 @@ func (g *Gate) serveSSHReserved(w http.ResponseWriter, r *http.Request) {
 	case SSHPagePath:
 		g.serveSSHPage(w, r)
 	case SSHScriptPath:
+		if g.opt.PowDisabled {
+			serveScript(w, r, sshJSPayOnly)
+			return
+		}
 		serveScript(w, r, sshJS)
 	case SSHChallengePath:
 		g.serveSSHChallenge(w, r)
@@ -417,20 +443,39 @@ func (g *Gate) serveSSHPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:")
-	io.WriteString(w, sshPageHTML)
+	page := sshPageHTML
+	if g.opt.PowDisabled {
+		page = sshPageHTMLPayOnly
+	}
+	io.WriteString(w, page)
 }
 
 var (
 	//go:embed assets/ssh.js
 	sshJSTemplate string
 	//go:embed assets/ssh.html
-	sshPageHTML string
-	sshJS       string
+	sshPageHTML        string
+	sshJS              string
+	sshJSPayOnly       string
+	sshPageHTMLPayOnly string
 )
 
 func init() {
 	sshJS = strings.NewReplacer(
 		"__WORKER__", Argon2idWorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(argon2idWorkerJS))[:6]),
 		"__POW_WORKER__", WorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(powWorkerJS))[:6]),
+		"__LIGHTNING_ONLY__", "false",
 	).Replace(sshJSTemplate)
+	sshJSPayOnly = strings.NewReplacer(
+		"__WORKER__", Argon2idWorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(argon2idWorkerJS))[:6]),
+		"__POW_WORKER__", WorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(powWorkerJS))[:6]),
+		"__LIGHTNING_ONLY__", "true",
+	).Replace(sshJSTemplate)
+	// Replace each button on its own so a CRLF checkout (Windows) still
+	// drops the proof button. A newline between the two tags must not matter.
+	sshPageHTMLPayOnly = strings.Replace(sshPageHTML,
+		`<button type="submit" id="solve">Compute the proof</button>`, "", 1)
+	sshPageHTMLPayOnly = strings.Replace(sshPageHTMLPayOnly,
+		`<button type="button" id="pay" hidden>Pay instead</button>`,
+		`<button type="button" id="pay">Pay with Lightning</button>`, 1)
 }

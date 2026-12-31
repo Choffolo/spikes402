@@ -175,6 +175,9 @@ keep the origin's cache headers.
   writes to the volume.
 - Set secrets with environment variables, not in the file:
   `SPIKES402_SECRET_KEY`, `SPIKES402_ADMIN_KEY`, `PHOENIXD_PASSWORD`.
+- Optional: `"pow_enabled": false` makes Lightning the only way through.
+  Invoice caps then answer `503` instead of falling back to a puzzle.
+  See [Lightning-only mode](../README.md#lightning-only-mode).
 - Leave `withdraw.enabled` false unless you are actively withdrawing.
   Withdrawals need phoenixd's *full-access* password, which can spend all
   funds. Prefer phoenixd's own tools (`phoenix-cli`) for that.

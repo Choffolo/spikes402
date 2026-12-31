@@ -298,7 +298,7 @@ func TestLoginBrowserFlow(t *testing.T) {
 			t.Fatalf("%s: %d", p, rec.Code)
 		}
 	}
-	if strings.Contains(loginJS, "__WORKER__") {
+	if strings.Contains(loginJS, "__WORKER__") || strings.Contains(loginJS, "__LIGHTNING_ONLY__") {
 		t.Fatal("worker URL not filled in")
 	}
 }

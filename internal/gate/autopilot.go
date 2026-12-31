@@ -87,8 +87,9 @@ func (g *Gate) serveWallStatus(w http.ResponseWriter, r *http.Request) {
 	body, _ := json.Marshal(struct {
 		Paused           bool   `json:"paused"`
 		PausedDifficulty int    `json:"paused_difficulty"`
+		PowEnabled       bool   `json:"pow_enabled"`
 		Version          string `json:"version"`
-	}{set.Paused, pausedParams(set, pow.Params{Algorithm: pow.SHA256d}).Difficulty, version.String()})
+	}{set.Paused, pausedParams(set, pow.Params{Algorithm: pow.SHA256d}).Difficulty, !g.opt.PowDisabled, version.String()})
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("X-Content-Type-Options", "nosniff")
