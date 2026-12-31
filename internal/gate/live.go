@@ -16,12 +16,17 @@ type Settings struct {
 	PriceSats           int64
 	Prices              []PriceRule // first match wins; empty means use PriceSats only
 	Protect             []string    // path patterns that require payment
-	Paused              bool        // protected paths are free; no invoices
+	Paused              bool        // slow mode: much harder proof-of-work for everyone; no invoices
+	PausedPoWDifficulty int         // bits while Paused, 0 to pow.MaxDifficulty; 0 means DefaultPausedPoWDifficulty
+	Autopilot           Autopilot   // what to do if the Drover link is lost (used by the pull loop)
 	PoW                 func(priceSats int64) pow.Params
 	Policies            map[string]Policy
 	ChallengesPerMinute int
 	Surge               SurgeConfig
 }
+
+// PowDisabled reports whether this gate is Lightning-only.
+func (g *Gate) PowDisabled() bool { return g.opt.PowDisabled }
 
 // Settings returns the settings in force. Do not modify the Policies map.
 func (g *Gate) Settings() Settings { return *g.live.Load() }
@@ -29,8 +34,11 @@ func (g *Gate) Settings() Settings { return *g.live.Load() }
 // UpdateSettings replaces the live settings. Validate user input with the
 // config package first; this only rejects values that would break the gate.
 func (g *Gate) UpdateSettings(s Settings) error {
-	if s.PriceSats < 1 || s.PoW == nil || s.ChallengesPerMinute < 1 || len(s.Protect) < 1 {
+	if s.PriceSats < 1 || s.PoW == nil || s.ChallengesPerMinute < 1 || len(s.Protect) < 1 || s.PausedPoWDifficulty < 0 || s.PausedPoWDifficulty > pow.MaxDifficulty {
 		return errors.New("gate: invalid settings")
+	}
+	if err := s.Autopilot.Validate(); err != nil {
+		return err
 	}
 	for _, p := range s.Policies {
 		if err := p.Validate(); err != nil {

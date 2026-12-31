@@ -52,16 +52,42 @@ var page = template.Must(template.New("402").Parse(`<!doctype html>
  #wallet-box button,#pow-box button,a.btn{font:inherit;padding:.35rem .7rem}
  a.btn{display:inline-block;border:1px solid #888;border-radius:4px;background:#f6f6f6;color:inherit;text-decoration:none}
  a.btn:hover{background:#eee}
- #pow-bar{display:block;width:100%;height:.85rem;margin:.45rem 0 .2rem}#pow-bar[hidden]{display:none}
+ #pow-panel{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin:.45rem 0 .2rem}#pow-panel[hidden]{display:none}
+ #pow-readout{flex:1;min-width:11rem}
+ #pow-rings{width:4.5rem;height:4.5rem;flex:none;overflow:visible}
+ #pow-rings .track{fill:none;stroke-linecap:round}
+ #pow-rings .r1{stroke:#f7931a;stroke-width:2.6;stroke-dasharray:58 188}
+ #pow-rings .r2{stroke:#f7931a;stroke-width:2.1;stroke-dasharray:40 135;opacity:.75}
+ #pow-rings .r3{stroke:#222;stroke-width:1.7;stroke-dasharray:24 85;opacity:.4}
+ #pow-rings .spin{transform-origin:36px 36px}
+ #pow-rings .badge{fill:#fff;opacity:0}
+ #pow-rings .check{fill:none;stroke:#222;stroke-width:3;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:36;stroke-dashoffset:36}
+ #pow-rings.is-run .spin-a{animation:pow-spin 2.4s linear infinite}
+ #pow-rings.is-run .spin-b{animation:pow-spin 1.6s linear infinite reverse}
+ #pow-rings.is-run .spin-c{animation:pow-spin 1.1s linear infinite}
+ #pow-rings.is-tick .r1,#pow-rings.is-tick .r2,#pow-rings.is-tick .r3{stroke-width:3.4}
+ #pow-rings.is-done .badge{opacity:1}
+ #pow-rings.is-done .r1{stroke-dasharray:188 0}#pow-rings.is-done .r2{stroke-dasharray:135 0}#pow-rings.is-done .r3{stroke-dasharray:85 0}
+ #pow-rings.is-done .check{stroke-dashoffset:0;transition:stroke-dashoffset .45s ease .1s}
+ #pow-count{font-weight:650;font-size:1.15rem;letter-spacing:-.01em;line-height:1.2}
+ #pow-count .n{font-variant-numeric:tabular-nums}
+ #pow-stats,#pow-rate,#pow-hint{display:block}
+ #pow-hint{color:#7a4b00;margin:.15rem 0 0}
+ @keyframes pow-spin{to{transform:rotate(360deg)}}
+ @media (prefers-reduced-motion:reduce){
+  #pow-rings .spin{animation:none!important}
+  #pow-rings.is-done .check{transition:none}
+ }
  .err{color:#a00}
+ .slow{background:#fff8e6;border-left:4px solid #f7931a;padding:.4rem .7rem;margin:.4rem 0}
  @media (max-width:40rem){.ways{flex-direction:column;gap:.5rem}}
 </style>
 </head>
 <body>
 <h1>{{.Logo}} An invisible energy wall</h1>
 <p>This page is protected by an invisible energy wall built with Bitcoin.
-Pay a few sats with the <a href="https://github.com/Choffolo/spikes402#browser-wallet-extension-prototype">Spikes402 extension</a>,
-or solve a math puzzle with your computer&rsquo;s power.</p>
+Pay a few sats with the <a href="https://github.com/Choffolo/spikes402#browser-wallet-extension-prototype">Spikes402 extension</a>{{if not .PowOff}},
+or solve a math puzzle with your computer&rsquo;s power{{end}}.</p>
 {{with .Preview}}<article>
 <p><small>A taste of what is behind the energy wall.</small></p>
 {{with .Title}}<h2>{{.}}</h2>
@@ -69,15 +95,31 @@ or solve a math puzzle with your computer&rsquo;s power.</p>
 {{end}}{{with .Excerpt}}<p>{{.}}</p>
 {{end}}</article>
 {{end}}<div class="paywall">
-<p>This page costs <strong>{{.PriceSats}} {{.SatUnit}}</strong>.</p>
-{{if and .PowFirst .Solve}}
+{{if .Slow}}<p class="slow" role="status"><strong>This page takes more energy to open right now.</strong>
+The site is in protected mode: access costs computing work, not permission, and it is the same for everyone. It keeps the site safe.
+Nothing is wrong with your device or connection. Press the button to start, and let it run, or come back later.</p>
+{{end}}<p>This page costs <strong>{{.PriceSats}} {{.SatUnit}}</strong>.</p>
+{{if and .PowFirst .Solve (not .PowOff)}}
 <h2>Solve the puzzle</h2>
 <p>Your browser searches for a number that unlocks this page: about {{.Attempts}} attempts, using your CPU.
 <noscript>This needs JavaScript.</noscript></p>
-<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}" data-autostart="1">
+<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}"{{if .Slow}} data-slow-bits="{{.PoW.Difficulty}}" data-status="{{.WallStatus}}"{{end}}{{if not .Slow}} data-autostart="1"{{end}}>
   <button type="button" id="pow-go">Solve the puzzle</button>
-  <progress id="pow-bar" max="1" value="0" hidden></progress>
-  <small id="pow-stats" aria-live="polite"></small>
+  <div id="pow-panel" hidden>
+    <svg id="pow-rings" viewBox="0 0 72 72" aria-hidden="true">
+      <g class="spin spin-a"><circle class="track r1" cx="36" cy="36" r="30"/></g>
+      <g class="spin spin-b"><circle class="track r2" cx="36" cy="36" r="21.5"/></g>
+      <g class="spin spin-c"><circle class="track r3" cx="36" cy="36" r="13.5"/></g>
+      <circle class="badge" cx="36" cy="36" r="15"/>
+      <path class="check" d="M25 37.5 32.5 45 48.5 27.5"/>
+    </svg>
+    <div id="pow-readout">
+      <div id="pow-count"></div>
+      <small id="pow-stats"></small>
+      <small id="pow-rate"></small>
+      <small id="pow-hint" aria-live="polite"></small>
+    </div>
+  </div>
   <p id="pow-msg" role="status"></p>
 </div>
 {{if .L402}}<p>Tired of waiting? Pay this &rarr;</p>{{end}}
@@ -97,19 +139,32 @@ or solve a math puzzle with your computer&rsquo;s power.</p>
 {{end}}
 {{else}}
 <div class="ways">
-{{if .Solve}}<div>
+{{if and .Solve (not .PowOff)}}<div>
 <h2>Solve the puzzle</h2>
 <p>Your browser searches for a number that unlocks this page: about {{.Attempts}} attempts, using your CPU.
 <noscript>This needs JavaScript.</noscript></p>
-<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}">
+<div id="pow-box" hidden data-challenge="{{.PoW.Challenge}}" data-difficulty="{{.PoW.Difficulty}}" data-worker="{{.WorkerSrc}}"{{if .Slow}} data-slow-bits="{{.PoW.Difficulty}}" data-status="{{.WallStatus}}"{{end}}>
   <button type="button" id="pow-go">Solve the puzzle</button>
-  <progress id="pow-bar" max="1" value="0" hidden></progress>
-  <small id="pow-stats" aria-live="polite"></small>
+  <div id="pow-panel" hidden>
+    <svg id="pow-rings" viewBox="0 0 72 72" aria-hidden="true">
+      <g class="spin spin-a"><circle class="track r1" cx="36" cy="36" r="30"/></g>
+      <g class="spin spin-b"><circle class="track r2" cx="36" cy="36" r="21.5"/></g>
+      <g class="spin spin-c"><circle class="track r3" cx="36" cy="36" r="13.5"/></g>
+      <circle class="badge" cx="36" cy="36" r="15"/>
+      <path class="check" d="M25 37.5 32.5 45 48.5 27.5"/>
+    </svg>
+    <div id="pow-readout">
+      <div id="pow-count"></div>
+      <small id="pow-stats"></small>
+      <small id="pow-rate"></small>
+      <small id="pow-hint" aria-live="polite"></small>
+    </div>
+  </div>
   <p id="pow-msg" role="status"></p>
 </div>
 </div>
 {{end}}<div>
-<h2>{{if .Solve}}Or pay{{else}}Pay{{end}} with Lightning</h2>
+<h2>{{if and .Solve (not .PowOff)}}Or pay{{else}}Pay{{end}} with Lightning</h2>
 <p>The <a href="https://github.com/Choffolo/spikes402#browser-wallet-extension-prototype">Spikes402 extension</a> pays in one click, with no account.
 Or pay this invoice with any Lightning wallet:</p>
 {{with .L402}}
@@ -129,7 +184,7 @@ Or pay this invoice with any Lightning wallet:</p>
 </div>
 </div>
 {{end}}
-<p><small>Bots: difficulty {{.PoW.Difficulty}} (~{{.PoW.ExpectedSeconds}}s on one core); details in the <code>WWW-Authenticate</code> headers. Expires {{.ExpiresAt.Format "15:04 MST"}}.</small></p>
+<p><small>{{if not .PowOff}}Bots: difficulty {{.PoW.Difficulty}} (~{{.PoW.ExpectedSeconds}}s on one core); details in the <code>WWW-Authenticate</code> headers. {{end}}Expires {{.ExpiresAt.Format "15:04 MST"}}.</small></p>
 </div>
 <p><small>Protected by <a href="https://github.com/Choffolo/spikes402">Spikes402</a>.{{with .Siege}} <a href="{{.}}">See the siege in real time</a>{{end}}</small></p>
 {{.Script}}
@@ -174,7 +229,7 @@ else pay();
 var weblnHash = base64.StdEncoding.EncodeToString(sha256Sum([]byte(weblnJS)))
 
 // wall.js runs the puzzle in the browser; pow-worker.js is the worker it
-// starts, served by the proxy itself (see serveWorker). Both are embedded
+// starts, served by the proxy itself (see serveScript). Both are embedded
 // so the page needs nothing from outside.
 var (
 	//go:embed assets/wall.js
@@ -219,9 +274,25 @@ const (
 func (g *Gate) serveReserved(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case WorkerPath:
-		serveWorker(w, r)
+		if g.opt.PowDisabled {
+			http.NotFound(w, r)
+			return
+		}
+		serveScript(w, r, powWorkerJS)
+	case Argon2idWorkerPath:
+		if !g.opt.PowDisabled && (g.login != nil || g.sshEnabled()) {
+			serveScript(w, r, argon2idWorkerJS)
+			return
+		}
+		http.NotFound(w, r)
+	case LoginScriptPath, LoginChallengePath, LoginRedeemPath, LoginInvoicePath:
+		g.serveLoginReserved(w, r)
+	case SSHPagePath, SSHScriptPath, SSHChallengePath, SSHRedeemPath, SSHInvoicePath:
+		g.serveSSHReserved(w, r)
 	case ClaimPath:
 		g.serveClaim(w, r)
+	case WallStatusPath:
+		g.serveWallStatus(w, r)
 	case StatsPath:
 		if g.opt.PublicStats != nil {
 			g.opt.PublicStats.ServeHTTP(w, r)
@@ -245,7 +316,7 @@ func (g *Gate) serveReserved(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func serveWorker(w http.ResponseWriter, r *http.Request) {
+func serveScript(w http.ResponseWriter, r *http.Request, script string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -257,7 +328,7 @@ func serveWorker(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", "default-src 'none'")
 	h.Set("Cache-Control", "public, max-age=86400")
 	if r.Method == http.MethodGet {
-		io.WriteString(w, powWorkerJS)
+		io.WriteString(w, script)
 	}
 }
 
@@ -322,28 +393,30 @@ func invoiceQR(invoice string) template.URL {
 const WallModePowFirst = "pow_first"
 
 // siege is the public siege page path, or "" when that view is off.
-func writeHTML(w io.Writer, b challengeBody, qr template.URL, powFirst bool, siege string) {
+func writeHTML(w io.Writer, b challengeBody, qr template.URL, powFirst bool, siege string, powOff bool) {
 	data := struct {
 		challengeBody
-		QR        template.URL
-		Script    template.HTML
-		LD        template.HTML
-		Logo      template.HTML
-		Favicon   template.URL
-		Solve     bool   // the browser can solve this puzzle (not Argon2id)
-		Attempts  string // expected attempts, for the page text
-		WorkerSrc string
-		Claim     string
-		SatUnit   string
-		PowFirst  bool
-		Siege     string
-	}{Siege: siege, challengeBody: b, QR: qr, LD: ldJSON(b.Preview), Logo: logoHome, Favicon: logoFavicon, WorkerSrc: workerSrc, Claim: ClaimPath, SatUnit: satUnit(b.PriceSats), PowFirst: powFirst}
+		QR         template.URL
+		Script     template.HTML
+		LD         template.HTML
+		Logo       template.HTML
+		Favicon    template.URL
+		Solve      bool   // the browser can solve this puzzle (not Argon2id)
+		Attempts   string // expected attempts, for the page text
+		WorkerSrc  string
+		Claim      string
+		WallStatus string
+		SatUnit    string
+		PowFirst   bool
+		PowOff     bool
+		Siege      string
+	}{Siege: siege, challengeBody: b, QR: qr, LD: ldJSON(b.Preview), Logo: logoHome, Favicon: logoFavicon, WorkerSrc: workerSrc, Claim: ClaimPath, WallStatus: WallStatusPath, SatUnit: satUnit(b.PriceSats), PowFirst: powFirst, PowOff: powOff}
 	var scripts string
 	if b.L402 != nil {
 		scripts += "<script>" + weblnJS + "</script>\n"
 		scripts += "<script>" + invoiceJS + "</script>\n"
 	}
-	if data.Solve = b.PoW.Algorithm != pow.Argon2id; data.Solve {
+	if data.Solve = !powOff && b.PoW.Algorithm != pow.Argon2id; data.Solve {
 		data.Attempts = humanCount(math.Exp2(float64(b.PoW.Difficulty)))
 		scripts += "<script>" + wallJS + "</script>\n"
 	}

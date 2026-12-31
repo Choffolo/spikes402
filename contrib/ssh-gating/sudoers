@@ -1,0 +1,5 @@
+# /etc/sudoers.d/spikes402-ssh
+# Replace "spikes402" with the user the unprivileged proxy runs as.
+# visudo -c -f this-file before installing.
+Defaults!/usr/local/sbin/spikes402-ssh-allow !requiretty
+spikes402 ALL=(root) NOPASSWD: /usr/local/sbin/spikes402-ssh-allow

@@ -118,6 +118,73 @@ func TestPolicies(t *testing.T) {
 	}
 }
 
+// A free pass named for a search engine applies to a verified crawler and
+// never to an impostor that only copied the User-Agent.
+func TestSearchEngineFreeOnlyWhenVerified(t *testing.T) {
+	f := newFixture(t)
+	bots := []struct {
+		name, ua, ip string
+	}{
+		{"Googlebot", "Googlebot", "20.0.0.5"},
+		{"Bingbot", "bingbot", "20.1.0.5"},
+		{"DuckDuckBot", "DuckDuckBot", "20.2.0.5"},
+		{"Applebot", "Applebot", "20.3.0.5"},
+	}
+	list := make([]botid.Bot, len(bots))
+	pols := map[string]Policy{}
+	for i, b := range bots {
+		list[i] = botid.Bot{Name: b.name, UserAgent: b.ua, IPRangesURL: "x"}
+		pols[b.name] = Policy{Action: ActionFree}
+	}
+	c := botid.New(list, nil)
+	for i, b := range bots {
+		c.SetRanges(b.name, []netip.Prefix{netip.MustParsePrefix("20." + strconv.Itoa(i) + ".0.0/24")})
+	}
+	f.gate.opt.Classifier = c
+	f.setPolicies(pols)
+
+	// The name wins over a stricter class policy, but only once verified.
+	// An impostor keeps the impostor policy.
+	local := Settings{Policies: map[string]Policy{
+		"Googlebot": {Action: ActionFree},
+		"verified":  {Action: ActionBlock},
+		"impostor":  {Action: ActionPoWOnly},
+	}}
+	if got := f.gate.policyFor(&local, botid.Class{Kind: botid.Verified, Name: "Googlebot"}); got.Action != ActionFree {
+		t.Fatalf("verified Googlebot: %s", got.Action)
+	}
+	if got := f.gate.policyFor(&local, botid.Class{Kind: botid.Impostor, Name: "Googlebot"}); got.Action != ActionPoWOnly {
+		t.Fatalf("impostor Googlebot: %s", got.Action)
+	}
+
+	set := f.gate.Settings()
+	for _, b := range bots {
+		if got := f.gate.policyFor(&set, botid.Class{Kind: botid.Verified, Name: b.name}); got.Action != ActionFree {
+			t.Errorf("%s verified: %s", b.name, got.Action)
+		}
+		for _, kind := range []botid.Kind{botid.Impostor, botid.Unknown} {
+			if got := f.gate.policyFor(&set, botid.Class{Kind: kind, Name: b.name}); got.Action != ActionPay {
+				t.Errorf("%s %s: %s, want pay", b.name, kind, got.Action)
+			}
+		}
+		ua := "Mozilla/5.0 (compatible; " + b.ua + "/1.0)"
+		rec := f.do("/premium/a", b.ip, ua, "")
+		class := rec.Header().Get(ClassHeader)
+		if rec.Code != http.StatusOK || !strings.HasPrefix(class, "verified;") || !strings.Contains(class, `name="`+b.name+`"`) {
+			t.Fatalf("%s verified: %d %q", b.name, rec.Code, class)
+		}
+		rec = f.do("/premium/a", "6.6.6.6", ua, "")
+		class = rec.Header().Get(ClassHeader)
+		if !strings.HasPrefix(class, "impostor;") || !strings.Contains(class, `name="`+b.name+`"`) {
+			t.Fatalf("%s impostor class: %q", b.name, class)
+		}
+		body := decode(t, rec)
+		if body.PriceSats != 10 || body.L402 == nil {
+			t.Fatalf("%s impostor must not pass free: %+v", b.name, body)
+		}
+	}
+}
+
 func TestPriceDependsOnPolicy(t *testing.T) {
 	f := newFixture(t)
 	withBots(f, nil)

@@ -10,9 +10,10 @@ import (
 )
 
 // Protection of the Lightning node against the paywall's own traffic.
-// Every limit here fails "closed" for invoices and "open" for visitors:
-// when the node may not be called, the 402 answer simply offers
-// proof-of-work only.
+// Every limit here fails closed for invoices. When proof-of-work is on
+// and the node may not be called, the 402 answer offers proof-of-work
+// only. When proof-of-work is off, the visitor gets 503: never a puzzle
+// and never a free pass.
 const (
 	nodeTimeout      = 3 * time.Second  // a single invoice request may take this long
 	nodeMaxInFlight  = 8                // concurrent invoice requests to the node

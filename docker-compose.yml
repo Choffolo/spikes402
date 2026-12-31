@@ -4,7 +4,7 @@
 #   docker compose up --build
 #
 # After a release you can skip the build and pull the published image:
-#   image: ghcr.io/choffolo/spikes402:v0.2.0   # or :latest
+#   image: ghcr.io/choffolo/spikes402:v0.8.1   # or :latest
 # and remove the "build: ." line. See docs/deploy.md.
 #
 # Put TLS in front (Caddy, nginx, or another reverse proxy). See docs/deploy.md.
@@ -51,6 +51,11 @@ services:
       - "127.0.0.1:8404:8404"
     networks:
       - spikes402
+    # The image is distroless and runs as nonroot; it writes only to
+    # state_dir (the volume above).
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
 networks:
   spikes402:

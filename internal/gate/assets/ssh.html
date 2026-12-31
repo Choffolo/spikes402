@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SSH access</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+  label { display: block; margin: 1rem 0 0.25rem; }
+  input, button { font: inherit; }
+  input[type=text] { width: 100%; max-width: 20rem; padding: 0.3rem 0.4rem; }
+  button { margin-right: 0.5rem; margin-top: 0.75rem; }
+  #status { min-height: 1.5em; }
+  #invoice { white-space: pre-wrap; word-break: break-all; }
+  img { max-width: 12rem; }
+</style>
+</head>
+<body>
+  <h1>SSH access</h1>
+  <p>This only buys a short window to <em>try</em> SSH from the address you are using now. Your SSH key is still required. Nothing is remembered on this device.</p>
+  <form id="f">
+    <label for="user">SSH username</label>
+    <input id="user" name="username" type="text" autocomplete="username" required>
+    <div>
+      <button type="submit" id="solve">Compute the proof</button>
+      <button type="button" id="pay" hidden>Pay instead</button>
+    </div>
+  </form>
+  <p id="status" role="status"></p>
+  <div id="paybox" hidden>
+    <p id="invoice"></p>
+    <p><img id="qr" alt="Lightning invoice QR code" hidden></p>
+  </div>
+  <script src="/.spikes402/ssh.js" defer></script>
+</body>
+</html>

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,10 +21,12 @@ import (
 	"github.com/Choffolo/spikes402/internal/admin"
 	"github.com/Choffolo/spikes402/internal/botid"
 	"github.com/Choffolo/spikes402/internal/config"
+	"github.com/Choffolo/spikes402/internal/drover"
 	"github.com/Choffolo/spikes402/internal/gate"
 	"github.com/Choffolo/spikes402/internal/lightning"
 	"github.com/Choffolo/spikes402/internal/netlimit"
 	"github.com/Choffolo/spikes402/internal/persist"
+	"github.com/Choffolo/spikes402/internal/version"
 	"github.com/Choffolo/spikes402/webbotauth"
 )
 
@@ -41,7 +44,7 @@ func main() {
 	proxy := newOriginProxy(origin, originOpt{
 		Trusted:        trusted,
 		PreserveHost:   cfg.PreserveHost,
-		PublicHosts:    cfg.PublicHosts,
+		PublicHosts:    cfg.PublicHostNames(),
 		ClientIPHeader: cfg.ClientIPHeader,
 	})
 
@@ -63,6 +66,7 @@ func main() {
 	var spentStore gate.SpentStore
 	var spentRecords []persist.SpentRecord
 	var intentStore admin.IntentStore
+	var droverClient *drover.Client
 	if secretConfigured {
 		st, err := persist.OpenSpent(cfg.StateDir, secret)
 		if err != nil {
@@ -85,6 +89,52 @@ func main() {
 		log.Print("no secret_key set: spent tokens and withdrawal intents are not saved to disk")
 	}
 
+	// Login failure counters survive a restart only with a configured
+	// secret (the snapshot is sealed with it), like spent tokens.
+	var loginState *gate.LoginState
+	if len(cfg.LoginRoutes) > 0 {
+		loginState = gate.NewLoginState()
+		if secretConfigured {
+			s, err := gate.LoadLoginState(cfg.StateDir, secret)
+			if err != nil {
+				log.Fatalf("login counters: %v (delete %s to start over)", err, filepath.Join(cfg.StateDir, "login-counters"))
+			}
+			loginState = s
+			loginState.StartPersisting(context.Background(), cfg.StateDir, secret)
+		}
+		log.Printf("login proof-of-work on %d route(s), base level %d", len(cfg.LoginRoutes), gate.LoginBaseLevel)
+	}
+
+	var sshState *gate.LoginState
+	if cfg.SSHGate != nil {
+		sshState = gate.NewSSHState()
+		if secretConfigured {
+			s, err := gate.LoadSSHState(cfg.StateDir, secret)
+			if err != nil {
+				log.Fatalf("SSH counters: %v (delete %s to start over)", err, filepath.Join(cfg.StateDir, "ssh-counters"))
+			}
+			sshState = s
+			sshState.StartPersisting(context.Background(), cfg.StateDir, secret)
+		}
+		log.Printf("SSH gating on, allow %ds, fail closed", cfg.SSHGate.AllowSeconds)
+	}
+	if n := len(cfg.MCPRoutes); n > 0 {
+		log.Printf("MCP pay-or-PoW on %d route(s)", n)
+	}
+
+	if cfg.Drover.Enabled() {
+		c, err := drover.OpenClient(*cfg.Drover, cfg.StateDir)
+		if err != nil {
+			log.Printf("drover pull client: %v (continuing without it)", err)
+		} else {
+			droverClient = c
+			if spentStore != nil {
+				spentStore = wrapSpent(spentStore, droverClient)
+			}
+			log.Printf("drover pull client on, interval %s", cfg.Drover.Interval())
+		}
+	}
+
 	mux := http.NewServeMux()
 	var backend lightning.Backend
 	switch cfg.Lightning.Backend {
@@ -105,7 +155,7 @@ func main() {
 			log.Print("WARNING: web_bot_auth_dev_mode: accepting key directories on http and local addresses, for development only")
 		}
 		verifier := webbotauth.NewVerifier(webbotauth.NewDirectories(cfg.WebBotAuthDevMode))
-		verifier.Hosts = cfg.PublicHosts
+		verifier.Hosts = cfg.PublicHostNames()
 		classifier = botid.New(cfg.Bots(), verifier)
 		classifier.TrustedAgents = cfg.WebBotAuthTrustedAgents
 		go classifier.Run(context.Background(), log.Printf)
@@ -138,18 +188,20 @@ func main() {
 	}
 
 	g := gate.New(gate.Options{
-		PriceSats:    cfg.PriceSats,
-		Protect:      cfg.Protect,
-		Prices:       cfg.Prices,
-		Previews:     cfg.Previews,
-		WallMode:     cfg.WallMode,
-		Paused:       cfg.Paused,
-		PoW:          cfg.PoW,
-		ChallengeTTL: cfg.ChallengeTTL(),
-		PassTTL:      cfg.PassTTL(),
-		SecretKey:    secret,
-		Lightning:    backend,
-		Next:         proxy,
+		PriceSats: cfg.PriceSats,
+		Protect:   cfg.Protect,
+		Prices:    cfg.Prices,
+		Previews:  cfg.Previews,
+		WallMode:  cfg.WallMode,
+		Paused:    cfg.Paused,
+		PoW:       cfg.PoW,
+
+		PausedPoWDifficulty: cfg.PausedPoWDifficulty,
+		ChallengeTTL:        cfg.ChallengeTTL(),
+		PassTTL:             cfg.PassTTL(),
+		SecretKey:           secret,
+		Lightning:           backend,
+		Next:                proxy,
 
 		ChallengesPerMinute:  cfg.ChallengesPerMinute,
 		MaxInvoicesPerMinute: cfg.MaxInvoicesPerMinute,
@@ -168,8 +220,30 @@ func main() {
 
 		SpentStore:   spentStore,
 		SpentRecords: spentRecords,
+
+		LoginRoutes:     cfg.LoginRoutes,
+		LoginState:      loginState,
+		LoginSurge:      *cfg.LoginSurge,
+		LoginHosts:      cfg.PublicHosts,
+		LoginOriginHost: origin.Host,
+
+		LoginPrice:         cfg.LoginPrice,
+		LoginInvoiceLimits: cfg.LoginInvoiceLimits,
+
+		SSHGate:  cfg.SSHGate,
+		SSHState: sshState,
+
+		MCPRoutes: cfg.MCPRoutes,
+
+		PowDisabled: !cfg.PoWOn(),
 	})
 	mux.Handle("/", g)
+	if droverClient != nil {
+		droverClient.Allow = func(sc drover.SignedConfig) error {
+			return cfg.CheckDroverSettings(sc.Settings)
+		}
+		startDroverLoop(droverClient, g, cfg)
+	}
 
 	if cfg.AdminEnabled() {
 		startAdmin(cfg, *configFile, g, monitor, backend, intentStore)
@@ -185,11 +259,17 @@ func main() {
 		MaxHeaderBytes:    maxHeaderBytes,
 	}
 	p := cfg.PoW(cfg.PriceSats)
-	log.Printf("spikes402 listening on %s, protecting %v of %s at %d sats or %s PoW difficulty %d (~%.1f s on one CPU core)",
-		cfg.Listen, cfg.Protect, cfg.Origin, cfg.PriceSats, p.Algorithm, p.Difficulty, p.ExpectedSeconds())
-	if p.Algorithm == "argon2id" {
-		log.Printf("Argon2id checks: %d MiB each, at most %d at once (budget %d MiB)",
-			p.MemoryMiB, cfg.Argon2MaxMemoryMiB/p.MemoryMiB, cfg.Argon2MaxMemoryMiB)
+	if cfg.PoWOn() {
+		log.Printf("spikes402 %s listening on %s, protecting %v of %s at %d sats or %s PoW difficulty %d (~%.1f s on one CPU core)",
+			version.String(), cfg.Listen, cfg.Protect, cfg.Origin, cfg.PriceSats, p.Algorithm, p.Difficulty, p.ExpectedSeconds())
+		if p.Algorithm == "argon2id" {
+			log.Printf("Argon2id checks: %d MiB each, at most %d at once (budget %d MiB)",
+				p.MemoryMiB, cfg.Argon2MaxMemoryMiB/p.MemoryMiB, cfg.Argon2MaxMemoryMiB)
+		}
+	} else {
+		log.Printf("spikes402 %s listening on %s, protecting %v of %s at %d sats (Lightning only; pow_enabled is false)",
+			version.String(), cfg.Listen, cfg.Protect, cfg.Origin, cfg.PriceSats)
+		log.Print("warning: pow_enabled is false: pow_difficulty, pow_algorithm and pow_seconds_per_sat are ignored")
 	}
 	if len(cfg.Previews) > 0 {
 		log.Printf("teasers on the 402 page (first matching rule wins): %v", cfg.Previews)
@@ -205,7 +285,11 @@ func main() {
 			cfg.Surge.MaxMultiplier, cfg.Surge.SurgeRatio, cfg.Surge.MinPerMinute, cfg.Surge.Step, cfg.Surge.StepIntervalMinutes)
 	}
 	if cfg.Paused {
-		log.Print("protection is paused: protected paths are served free and no invoices will be created")
+		if cfg.PoWOn() {
+			log.Print("protection is paused (slow mode): puzzles are made much harder for everyone and no new invoices are created")
+		} else {
+			log.Print("protection is paused: Lightning-only mode answers 503 and creates no invoices")
+		}
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

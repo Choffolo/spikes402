@@ -1,0 +1,227 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/Choffolo/spikes402/internal/config"
+	"github.com/Choffolo/spikes402/internal/drover"
+	"github.com/Choffolo/spikes402/internal/gate"
+	"github.com/Choffolo/spikes402/pow"
+)
+
+func startDroverLoop(c *drover.Client, g *gate.Gate, cfg *config.Config) {
+	if last, ok := c.Store().LastGood(); ok {
+		applyDrover(g, c.Store().Unreachable())
+		log.Printf("drover: loaded last good signed config v%d", last.Version)
+	}
+	if err := c.Register(); err != nil {
+		log.Printf("drover: register failed (will retry): %v", err)
+	} else if cfg != nil && cfg.Drover != nil {
+		log.Printf("drover: registered instance %s", cfg.Drover.InstanceID)
+	}
+	interval := time.Minute
+	if cfg != nil && cfg.Drover != nil {
+		interval = cfg.Drover.Interval()
+	}
+	go runDroverLoop(c, g, interval)
+}
+
+func runDroverLoop(c *drover.Client, g *gate.Gate, every time.Duration) {
+	if every < time.Second {
+		every = time.Minute
+	}
+	running := 0
+	if last, ok := c.Store().LastGood(); ok {
+		running = last.Version
+	}
+	status := ""
+	ap := newAutopilot(g)
+	go func() {
+		for now := range time.Tick(time.Minute) {
+			apMu.Lock()
+			ap.tick(now)
+			apMu.Unlock()
+		}
+	}()
+	for {
+		d, err := c.Pull(running, status)
+		if err != nil {
+			log.Printf("drover: pull: %v", d.Reason)
+		} else if d.Config.Version > 0 {
+			running = d.Config.Version
+		}
+		apMu.Lock()
+		status = handlePull(g, ap, time.Now(), d, err, status)
+		apMu.Unlock()
+		if gate, did := c.Store().TickRevert(time.Now()); did {
+			if err := g.SetSSHGate(toGateSSH(gate)); err != nil {
+				log.Printf("drover: ssh_gate revert: %v", err)
+			} else {
+				log.Print("drover: ssh_gate change reverted (not confirmed in time)")
+			}
+		}
+		time.Sleep(every)
+	}
+}
+
+// handlePull applies one pull result and returns the status to report.
+// A valid config first undoes the autopilot, then applies (signed values
+// win). A failed pull does not re-apply the last good config, which is
+// already in force, so a local change made while the link is down stays;
+// only the switch to prudent mode is applied, once. Then the autopilot
+// counts the failure.
+func handlePull(g *gate.Gate, ap *autopilot, now time.Time, d drover.Decision, err error, status string) string {
+	if err == nil {
+		ap.pulled(now, true, false)
+		applyDrover(g, d)
+		return "ok"
+	}
+	if errors.Is(err, drover.ErrIncompatible) {
+		log.Printf("drover: %v (keeping last good config)", err)
+		return status
+	}
+	if d.Prudent && status != "prudent" {
+		applyDrover(g, d)
+		ap.reassert()
+	}
+	ap.pulled(now, false, d.Prudent)
+	if d.Prudent {
+		return "prudent"
+	}
+	return status
+}
+
+// apMu serialises the autopilot's pull and tick paths.
+var apMu sync.Mutex
+
+func applyDrover(g *gate.Gate, d drover.Decision) {
+	if d.Config.Version == 0 && !d.Prudent {
+		return
+	}
+	s := d.Config.Settings
+	if err := droverFitsWall(g, s); err != nil {
+		log.Printf("drover: signed config ignored: %v", err)
+		return
+	}
+	live := g.Settings()
+	if s.PriceSats != nil && *s.PriceSats >= 1 {
+		live.PriceSats = int64(*s.PriceSats)
+	}
+	if len(s.Protect) > 0 {
+		live.Protect = append([]string(nil), s.Protect...)
+	}
+	if s.ChallengesPerMinute != nil && *s.ChallengesPerMinute >= 1 {
+		live.ChallengesPerMinute = *s.ChallengesPerMinute
+	}
+	if s.Paused != nil {
+		live.Paused = *s.Paused
+	}
+	if a := s.Autopilot; a != nil {
+		ga := gate.Autopilot{Mode: a.Mode, MinBits: a.MinBits, MaxBits: a.MaxBits, MaxHours: a.MaxHours}
+		if err := ga.Validate(); err != nil {
+			log.Printf("drover: autopilot ignored: %v", err)
+		} else {
+			live.Autopilot = ga
+		}
+	}
+	if s.PausedPoWDifficulty != nil && *s.PausedPoWDifficulty >= 0 && *s.PausedPoWDifficulty <= pow.MaxDifficulty {
+		live.PausedPoWDifficulty = *s.PausedPoWDifficulty
+	}
+	// Nil leaves the policies the wall already has (its config, or a
+	// later local edit). A map, including an empty one, replaces them,
+	// and only after every entry is valid: one bad action or multiplier
+	// keeps the previous policies.
+	if s.BotPolicies != nil {
+		pols, err := botPolicies(s.BotPolicies)
+		if err != nil {
+			log.Printf("drover: bot_policies ignored: %v", err)
+		} else {
+			live.Policies = pols
+		}
+	}
+	if err := g.UpdateSettings(live); err != nil {
+		log.Printf("drover: apply settings: %v", err)
+	}
+	// Each pull is the whole signed mcp object, applied on the wall's
+	// configured routes. Nil (left out of the signed JSON) drops any
+	// previous overlay. A bad tool price changes nothing.
+	var free *bool
+	var prices map[string]int
+	if s.MCP != nil {
+		free, prices = s.MCP.FreeDiscovery, s.MCP.ToolPrices
+	}
+	if err := g.ApplyMCP(free, prices); err != nil {
+		log.Printf("drover: mcp ignored: %v", err)
+	}
+	if d.Prudent || d.SSHChanged {
+		if err := g.SetSSHGate(toGateSSH(s.SSHGate)); err != nil {
+			log.Printf("drover: apply ssh_gate: %v", err)
+		}
+	}
+}
+
+// maxDroverBotPolicies matches the dashboard cap, so a signed config
+// cannot install a larger map than a local edit.
+const maxDroverBotPolicies = 100
+
+func botPolicies(in map[string]drover.BotPolicy) (map[string]gate.Policy, error) {
+	if len(in) > maxDroverBotPolicies {
+		return nil, fmt.Errorf("too many bot_policies")
+	}
+	out := make(map[string]gate.Policy, len(in))
+	for k, p := range in {
+		gp := gate.Policy{Action: gate.Action(p.Action), PriceMultiplier: p.PriceMultiplier}
+		if err := gp.Validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", k, err)
+		}
+		out[k] = gp
+	}
+	return out, nil
+}
+
+// droverFitsWall refuses a signed config that would leave a Lightning-only
+// wall with a proof-of-work-only setting. Nothing from that config is applied.
+func droverFitsWall(g *gate.Gate, s drover.Settings) error {
+	if !g.PowDisabled() {
+		return nil
+	}
+	if a := s.Autopilot; a != nil {
+		switch a.Mode {
+		case gate.AutopilotPause, gate.AutopilotAdapt:
+			return fmt.Errorf(`"pow_enabled" is false: signed autopilot.mode %q needs proof-of-work`, a.Mode)
+		}
+	}
+	for k, p := range s.BotPolicies {
+		if p.Action == string(gate.ActionPoWOnly) {
+			return fmt.Errorf(`"pow_enabled" is false: signed bot_policies %q action "pow-only" needs proof-of-work`, k)
+		}
+	}
+	if s.SSHGate != nil && (s.SSHGate.Price == nil || *s.SSHGate.Price < 1) {
+		return fmt.Errorf(`"pow_enabled" is false: signed ssh_gate needs a Lightning price`)
+	}
+	return nil
+}
+
+func toGateSSH(g *drover.SSHGate) *gate.SSHGate {
+	if g == nil {
+		return nil
+	}
+	out := &gate.SSHGate{Helper: g.Helper, AllowSeconds: g.AllowSeconds}
+	if g.Price != nil {
+		out.Price = &gate.LoginPrice{BaseSats: int64(*g.Price)}
+	}
+	return out
+}
+
+// wrapSpent returns a store that also records hashes at Drover, or the
+// original store if the client is nil.
+func wrapSpent(local gate.SpentStore, c *drover.Client) gate.SpentStore {
+	if c == nil || local == nil {
+		return local
+	}
+	return &drover.SharedSpent{Local: local, Client: c}
+}

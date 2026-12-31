@@ -94,8 +94,10 @@ jobs:
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.ver.outputs.tag }}
 
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign the image (keyless)
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
@@ -104,14 +106,13 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
 
       - name: Generate SBOMs and scan
         run: ./scripts/sbom.sh
 
-      # Creating the release with GITHUB_TOKEN does not trigger sbom.yml
-      # (GitHub does not re-fire workflows from GITHUB_TOKEN events), so
-      # this job attaches the SBOM and VEX itself.
+      # sbom.yml runs on pull requests and pushes to main only.
+      # Attach the SBOM and VEX to the GitHub Release here.
       - name: Create GitHub Release and attach SBOM
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

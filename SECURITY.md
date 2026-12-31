@@ -92,6 +92,13 @@ These are known and not fixed yet. Contributions are welcome.
   remembered to stop replays. If an attacker fills it (it takes a large,
   sustained number of valid redemptions from many addresses), new
   redemptions, including paid ones, get "server busy" until entries expire.
+- **MCP routes.** Free methods are rate-limited and never invoiced. A body
+  the proxy cannot read (too big, encoded, malformed, or a JSON-RPC batch)
+  costs the highest of `price_sats` and `tool_prices`, and the token is
+  bound to that call rather than to a cheaper tool. `Authorization: Bearer`
+  is forwarded to the upstream server; the Spikes402 proof is
+  `Spikes402-Authorization`. The local client will not pay without a
+  per-call cap and a session cap, and it does not hold wallet keys.
 - **Argon2id memory.** Concurrent checks share `argon2_max_memory_mib`
   (default 256 MiB). With the default 16 MiB per check, that is 16 at once;
   with 256 MiB per check, one. A setting where one check needs more than

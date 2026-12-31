@@ -20,6 +20,7 @@ func main() {
 	http.HandleFunc("/premium/", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "Premium content at %s. Thank you for paying (or working)!\n", r.URL.Path)
 	})
+	http.HandleFunc("/mcp", serveDemoMCP)
 	log.Printf("demo origin listening on %s", *listen)
 	log.Fatal(http.ListenAndServe(*listen, nil))
 }

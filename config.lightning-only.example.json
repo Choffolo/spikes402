@@ -1,0 +1,18 @@
+{
+  "listen": "127.0.0.1:8402",
+  "origin": "http://localhost:8080",
+  "price_sats": 2,
+  "protect": ["/premium/**"],
+  "pow_enabled": false,
+  "challenge_ttl_seconds": 600,
+  "pass_ttl_seconds": 10,
+  "challenges_per_minute": 30,
+  "max_invoices_per_minute": 300,
+  "max_pending_invoices": 10000,
+  "secret_key": "",
+  "identify_bots": true,
+  "bot_policies": {},
+  "lightning": {
+    "backend": "fake"
+  }
+}

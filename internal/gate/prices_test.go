@@ -208,33 +208,6 @@ func mustDecodeClaims(t *testing.T, token string) claims {
 	return c
 }
 
-func TestPauseServesProtectedPathsFree(t *testing.T) {
-	f := newFixture(t)
-	if rec := f.get("/premium/a", "", ""); rec.Code != http.StatusPaymentRequired {
-		t.Fatalf("before pause: %d", rec.Code)
-	}
-	s := f.gate.Settings()
-	s.Paused = true
-	if err := f.gate.UpdateSettings(s); err != nil {
-		t.Fatal(err)
-	}
-	rec := f.get("/premium/a", "", "")
-	if rec.Code != http.StatusOK || rec.Body.String() != "content of /premium/a" {
-		t.Fatalf("paused: %d %q", rec.Code, rec.Body.String())
-	}
-	if rec := f.get("/free", "", ""); rec.Code != http.StatusOK {
-		t.Fatalf("unprotected: %d", rec.Code)
-	}
-	s = f.gate.Settings()
-	s.Paused = false
-	if err := f.gate.UpdateSettings(s); err != nil {
-		t.Fatal(err)
-	}
-	if rec := f.get("/premium/a", "", ""); rec.Code != http.StatusPaymentRequired {
-		t.Fatalf("after unpause: %d", rec.Code)
-	}
-}
-
 func TestProtectLiveUpdate(t *testing.T) {
 	f := newFixture(t)
 	if rec := f.get("/articles/a", "", ""); rec.Code != http.StatusOK {

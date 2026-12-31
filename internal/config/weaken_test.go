@@ -68,8 +68,11 @@ func TestWeakensProtection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if why := WeakensProtection(cur, n); len(why) == 0 {
-		t.Fatal("pausing should weaken")
+	if why := WeakensProtection(cur, n); len(why) != 0 {
+		t.Fatalf("pausing is stricter: %v", why)
+	}
+	if why := WeakensProtection(n, cur); len(why) == 0 {
+		t.Fatal("unpausing should weaken")
 	}
 	sps := 1.0
 	n, err = cur.Apply(Changes{PowSecondsPerSat: &sps})

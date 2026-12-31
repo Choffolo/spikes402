@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Spikes402: Pay or PoW</title>
-<meta name="description" content="Spikes402 is an open-source reverse proxy: AI bots and scrapers either pay a few sats over Lightning or do some proof-of-work.">
+<meta name="description" content="Spikes402 is an open-source reverse proxy: AI bots and scrapers either pay a few sats over Lightning or do some proof-of-work. The same idea can protect a login, or SSH.">
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -23,12 +23,53 @@ Spikes402 never holds anyone's money.</p>
 <p>This page is free. The <a href="/premium/">premium section</a> is protected by
 Spikes402 itself: you will get an HTTP <code>402 Payment Required</code>, then you can pay 2 sats or solve a short puzzle.</p>
 <p class="note">This demo accepts a <strong>2 sats Lightning payment</strong> from any wallet, or a proof-of-work puzzle (about 8 seconds of one CPU core). The premium content is a short note, not a real paywalled product.</p>
+<p>The puzzle is honest. Concentric rings spin only while your computer is really hashing. You see a large attempt count, how many it usually takes, the hash rate and the time. There is no percentage and no “almost there”: a proof-of-work is a lottery, so a search can run past the average, and the page says so. A check appears only when a solution is found.</p>
+<figure class="wall-demo">
+<svg class="is-run" viewBox="0 0 72 72" width="72" height="72" aria-hidden="true">
+  <g class="spin spin-a"><circle class="track r1" cx="36" cy="36" r="30"/></g>
+  <g class="spin spin-b"><circle class="track r2" cx="36" cy="36" r="21.5"/></g>
+  <g class="spin spin-c"><circle class="track r3" cx="36" cy="36" r="13.5"/></g>
+</svg>
+<div>
+  <div class="count"><span class="n">30,400</span> attempts</div>
+  <small>usually about 16,384</small>
+  <small>8,000 hashes/s · 3.8 s · 4 threads</small>
+  <small class="hint">Past the average, still searching: this is normal</small>
+</div>
+<figcaption>A depiction of the wall, as it looks when a search runs past the average. On the real page the rings spin only while a worker is hashing. Try it in the <a href="/premium/">premium section</a>.</figcaption>
+</figure>
 <p>To pay from the browser, see <a href="/extension/">how to install the Spikes402 Wallet</a>.</p>
 
 <p>From a terminal, the example bot in the repository solves it for you:</p>
 <pre>git clone https://github.com/Choffolo/spikes402
 cd spikes402 &amp;&amp; go build -o bin/ ./cmd/...
 bin/spikes-bot -mode pow https://spikes402.dev/premium/</pre>
+
+<h2>Protect a login</h2>
+<p>The same idea can sit in front of a sign-in form. On the login paths you choose,
+every attempt must either <strong>do a short puzzle</strong> or
+<strong>pay a few sats</strong> over Lightning. That buys the right to try the
+username and password once, never access. A wrong password makes the next
+attempt cost more; accounts are never locked out.</p>
+<p>In the browser, a small script solves the puzzle while the password is typed,
+so a person signing in barely notices. Paying is the same bargain: one invoice,
+one try. If too many invoices are requested, only the puzzle remains, so the
+Lightning node is not flooded.</p>
+<p class="note">This public demo does not include a login form. The feature is in
+the software; see
+<a href="https://github.com/Choffolo/spikes402#login-protection">Login protection</a>
+in the README.</p>
+<p class="note">Host names in the config must be written as a browser sends them
+(ASCII, or punycode for internationalized names). A look-alike Unicode name is
+refused when the proxy starts.</p>
+
+<h2>Protect SSH</h2>
+<p>The same idea can sit in front of port 22, if you turn it on. A short puzzle
+or a few sats opens SSH for your IP for up to two minutes. That buys the right
+to try, never access: your SSH key is still required. A ban wins over a knock.
+If the service that opens the port cannot do its job, SSH stays closed.</p>
+<p class="note">Off by default. How to install it is in
+<a href="https://github.com/Choffolo/spikes402/blob/main/contrib/ssh-gating/README.md">contrib/ssh-gating/README.md</a>.</p>
 
 <h2>Status</h2>
 <p>Experimental prototype (AGPLv3). Not independently reviewed yet, so do not use it

@@ -1,9 +1,10 @@
 # Spikes402 proxy image. Config is mounted at runtime; secrets come from
 # the environment. Do not bake passwords, seeds, or a live config.json in.
 #
-# Base images are pinned by digest (recorded 2026-11-21). Refresh the
-# digests when you bump Go or the runtime. The digests are multi-arch
-# indexes (linux/amd64 and linux/arm64, among others).
+# Base images are pinned by digest (distroless recorded 2026-11-21, Go
+# refreshed 2026-12-10). Refresh the digests when you bump Go or the
+# runtime. The digests are multi-arch indexes (linux/amd64 and
+# linux/arm64, among others).
 #
 # The build stage runs on the builder's platform and cross-compiles Go
 # (GOARCH=$TARGETARCH). QEMU is not required to *build* linux/arm64 on
@@ -13,14 +14,16 @@
 #   docker build -t spikes402:local .
 #   docker buildx build --platform linux/amd64,linux/arm64 -t spikes402:local .
 
-# Go 1.27.4 on Debian bookworm (matches the module toolchain).
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS build
+# Go 1.27.5 on Debian bookworm (matches the module toolchain).
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
 WORKDIR /src
 
 # Set automatically by BuildKit. Empty TARGETARCH means "the host" so a
 # plain `docker build` still works (used by scripts/sbom.sh).
 ARG TARGETOS=linux
 ARG TARGETARCH
+# The release workflow passes the tag (for example v0.6.0); local builds stay "dev".
+ARG VERSION=dev
 
 COPY go.mod go.sum ./
 RUN go mod download
@@ -32,7 +35,8 @@ COPY internal ./internal
 COPY pow ./pow
 COPY webbotauth ./webbotauth
 
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/spikes402 ./cmd/spikes402
+RUN case "$VERSION" in ""|*[!A-Za-z0-9._-]*) echo "VERSION must be like v0.6.0, got: $VERSION" >&2; exit 1 ;; esac
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X github.com/Choffolo/spikes402/internal/version.Version=${VERSION}" -o /out/spikes402 ./cmd/spikes402
 RUN mkdir -p /out/state && chmod 0700 /out/state
 
 # Static, non-root, no shell. Includes CA certificates (needed to fetch

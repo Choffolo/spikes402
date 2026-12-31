@@ -5,7 +5,7 @@ must solve a short proof-of-work puzzle. No Lightning node is needed for
 this path.
 
 This example is for a **Linux VPS** (or any Linux host) with Docker. It
-uses the published image `ghcr.io/choffolo/spikes402:v0.2.0`, listens only
+uses the published image `ghcr.io/choffolo/spikes402:v0.8.1`, listens only
 on localhost, and offers proof-of-work only.
 
 The ready-to-copy files live in [`examples/quickstart/`](../examples/quickstart/).
@@ -139,3 +139,8 @@ someone else.
 Invoice rate limits stay on by default: 30 challenges per client per
 minute, 300 invoices per minute, at most 10,000 pending invoices. Leave
 them in place so the node cannot be flooded with invoice requests.
+
+To run Lightning-only (no proof-of-work fallback), set `"pow_enabled": false`
+once phoenixd is in place. When the node is down or an invoice cap is hit,
+visitors get `503` instead of a puzzle. See
+[Lightning-only mode](../README.md#lightning-only-mode).

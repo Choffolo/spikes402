@@ -41,7 +41,7 @@ func TestProtectedCacheControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec = f.get("/premium/paused", "", "")
-	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != want {
+	if rec.Code != http.StatusPaymentRequired || rec.Header().Get("Cache-Control") != want {
 		t.Fatalf("paused: %d Cache-Control %q", rec.Code, rec.Header().Get("Cache-Control"))
 	}
 	s.Paused = false
