@@ -471,8 +471,11 @@ func init() {
 		"__POW_WORKER__", WorkerPath+"?v="+hex.EncodeToString(sha256Sum([]byte(powWorkerJS))[:6]),
 		"__LIGHTNING_ONLY__", "true",
 	).Replace(sshJSTemplate)
+	// Replace each button on its own so a CRLF checkout (Windows) still
+	// drops the proof button. A newline between the two tags must not matter.
 	sshPageHTMLPayOnly = strings.Replace(sshPageHTML,
-		`<button type="submit" id="solve">Compute the proof</button>
-      <button type="button" id="pay" hidden>Pay instead</button>`,
+		`<button type="submit" id="solve">Compute the proof</button>`, "", 1)
+	sshPageHTMLPayOnly = strings.Replace(sshPageHTMLPayOnly,
+		`<button type="button" id="pay" hidden>Pay instead</button>`,
 		`<button type="button" id="pay">Pay with Lightning</button>`, 1)
 }
