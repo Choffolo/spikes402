@@ -89,10 +89,21 @@ What the wallet stores, who it talks to, and how to delete it:
   does not answer in 60 seconds the payment is **unconfirmed**, not failed:
   it stays counted, the page gets an error, and the extension asks the
   wallet again (on unlock, when the popup opens, and every 30 seconds
-  while the worker is awake) until it settles or fails. A payment that
-  could not be looked up (for example the browser was closed mid-send)
-  stays counted until the end of that day. A slow invoice does not hold
-  up other payments.
+  while the worker is awake) until it settles or fails. The same holds
+  when the Spark SDK cannot tell whether the invoice was paid
+  (`SparkSendOutcomeUnknownError`, `SparkLightningSendRefusedError`,
+  "Failed to contact SSP", or a GraphQL error after the send started).
+  Before paying, the extension chooses a transfer id and stores it on
+  the reservation, so the payment can be looked up later without
+  sending again. On Spark SDK 0.17.1 that lookup uses
+  `resumeLightningSend` and `resolveSendOutcome`. Only
+  `resolveSendOutcome` saying `notSent` releases the amount.
+  `PREIMAGE_PROVIDING_FAILED` and `TRANSFER_FAILED` can follow a paid
+  invoice, so they stay unconfirmed. A lookup error while waiting for
+  the preimage also stays unconfirmed. Every new reservation stores a
+  transfer id, so a payment interrupted mid-send (for example the
+  browser was closed) is looked up again on the next unlock. A slow
+  invoice does not hold up other payments.
 - Confirmations queue up (up to 10 waiting); the popup shows the oldest
   and how many more wait. Each one expires after 5 minutes on its own; an
   expired or answered confirmation cannot be answered again.
@@ -301,4 +312,16 @@ Chrome and Firefox manifests.
 
 ```sh
 npm test
+```
+
+A Lightning-only end-to-end check (local wall with `pow_enabled: false`,
+a local test Lightning node, and a test-only fake wallet) lives in
+`scripts/e2e-lightning-only.mjs`. It is not run in CI: it needs Chrome.
+It does not use the public faucet, and the fake wallet is not in the
+shipped build (`npm run build`). Build the e2e extension first, then:
+
+```sh
+npm run build:e2e
+npm i --no-save playwright-core
+SPIKES402_BIN=../bin/spikes402 node scripts/e2e-lightning-only.mjs
 ```

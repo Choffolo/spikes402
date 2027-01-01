@@ -1,4 +1,4 @@
-import { sparkBackend } from "./spark";
+import { activeBackend as walletBackend } from "./wallet-backend";
 import { PaymentPendingError, WalletError } from "./backend";
 import { decryptMnemonic, type EncryptedVault } from "./crypto";
 import { quizPasses } from "./backup";
@@ -12,8 +12,8 @@ type WalletMsg =
   | { target: "wallet"; type: "disconnect" }
   | { target: "wallet"; type: "getInfo" }
   | { target: "wallet"; type: "receive"; amountSats: number }
-  | { target: "wallet"; type: "send"; destination: string; amountSats?: number; maxFeeSats?: number }
-  | { target: "wallet"; type: "lookupSend"; requestId: string; invoice: string }
+  | { target: "wallet"; type: "send"; destination: string; amountSats?: number; maxFeeSats?: number; transferId?: string }
+  | { target: "wallet"; type: "lookupSend"; requestId: string; invoice: string; transferId?: string; maxFeeSats?: number }
   | { target: "wallet"; type: "status" };
 
 let unlocked = false;
@@ -32,7 +32,9 @@ chrome.runtime.onMessage.addListener((msg: WalletMsg, sender, sendResponse) => {
       sendResponse({
         error: e instanceof Error ? e.message : String(e),
         // Tells the caller the payment may still settle: keep it counted.
-        ...(e instanceof PaymentPendingError ? { uncertain: true, requestId: e.requestId } : {}),
+        ...(e instanceof PaymentPendingError
+          ? { uncertain: true, requestId: e.requestId || undefined, transferId: e.transferId }
+          : {}),
       }),
     );
   return true;
@@ -45,7 +47,7 @@ async function handle(msg: WalletMsg): Promise<unknown> {
     case "connect": {
       const mnemonic = await mnemonicFrom(msg);
       try {
-        await sparkBackend.connect({ mnemonic, network: msg.network });
+        await walletBackend.connect({ mnemonic, network: msg.network });
         unlocked = true;
         bumpAutoLock();
         return { ok: true };
@@ -65,25 +67,25 @@ async function handle(msg: WalletMsg): Promise<unknown> {
       return { ok: true };
     }
     case "disconnect":
-      await sparkBackend.disconnect();
+      await walletBackend.disconnect();
       unlocked = false;
       clearAutoLock();
       return { ok: true };
     case "getInfo":
       if (!unlocked) throw new WalletError("The wallet is locked.");
       bumpAutoLock();
-      return sparkBackend.getInfo();
+      return walletBackend.getInfo();
     case "receive":
       if (!unlocked) throw new WalletError("The wallet is locked.");
       bumpAutoLock();
-      return sparkBackend.receiveLightning(msg.amountSats);
+      return walletBackend.receiveLightning(msg.amountSats);
     case "send":
       if (!unlocked) throw new WalletError("The wallet is locked.");
       bumpAutoLock();
-      return sparkBackend.send(msg.destination, msg.amountSats, { maxFeeSats: msg.maxFeeSats });
+      return walletBackend.send(msg.destination, msg.amountSats, { maxFeeSats: msg.maxFeeSats, transferId: msg.transferId });
     case "lookupSend":
       if (!unlocked) throw new WalletError("The wallet is locked.");
-      return sparkBackend.lookupSend(msg.requestId, msg.invoice);
+      return walletBackend.lookupSend(msg.requestId, msg.invoice, { transferId: msg.transferId, maxFeeSats: msg.maxFeeSats });
     default:
       throw new WalletError("Unknown wallet message");
   }
@@ -103,7 +105,7 @@ async function mnemonicFrom(msg: WalletMsg): Promise<string> {
 function bumpAutoLock() {
   clearAutoLock();
   autoLockTimer = setTimeout(() => {
-    void sparkBackend
+    void walletBackend
       .disconnect()
       .catch(() => undefined)
       .finally(() => {

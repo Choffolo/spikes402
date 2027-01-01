@@ -45,6 +45,8 @@ describe("looksLikeSparkAddress", () => {
 describe("send request helpers", () => {
   it("detects failed statuses and a present preimage", () => {
     expect(sendRequestFailed("LIGHTNING_PAYMENT_FAILED")).toBe(true);
+    expect(sendRequestFailed("TRANSFER_FAILED")).toBe(false);
+    expect(sendRequestFailed("PREIMAGE_PROVIDING_FAILED")).toBe(false);
     expect(sendRequestFailed("LIGHTNING_PAYMENT_INITIATED")).toBe(false);
     expect(sendRequestHasPreimage({ paymentPreimage: "ab" })).toBe("ab");
     expect(sendRequestHasPreimage({ paymentPreimage: "  " })).toBeUndefined();

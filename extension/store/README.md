@@ -180,10 +180,15 @@ CHROME=/usr/bin/google-chrome node store/make-screenshots.mjs
 | `03-confirm-repeat-payment.png` | A repeat payment stopping to ask |
 | `04-limits-and-trusted-sites.png` | Default limits and the trusted-sites list |
 | `05-transaction-history.png` | Transaction history |
+| `06-allow-site-on-402.png` | First visit to a Lightning-only 402: allow the site |
+| `07-confirm-over-budget.png` | A 20 sat page asking before it pays |
+| `08-lightning-only-402.png` | Unpaid Lightning-only 402: no puzzle |
+| `lightning-only-402.gif` | Short capture of the unpaid 402, the allow prompt, and the over-limit question (under 5 MB) |
 
-Not included: a screenshot of the toolbar price badge on a 402 page, since that needs a
-live extension and the demo page. If wanted, take it by hand (1280x800) with the extension
-loaded and the test network selected.
+The 06–08 images and the GIF come from a local Lightning-only wall and the
+e2e extension (`STORE_CAPTURE=… node scripts/e2e-lightning-only.mjs`).
+They show the unpaid page and the prompts. They do not show a completed
+payment.
 
 ## Submission checklist (for the account owner)
 

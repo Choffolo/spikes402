@@ -40,11 +40,10 @@ export function looksLikeSparkAddress(s: string): boolean {
   return /^(spark|sprt|sp|tsp)1[a-z0-9]+$/i.test(s.trim());
 }
 
+/** Statuses that can mean the invoice was not paid. PREIMAGE_PROVIDING_FAILED and TRANSFER_FAILED follow a paid invoice. */
 const FAILED_SEND = new Set([
   "USER_TRANSFER_VALIDATION_FAILED",
   "LIGHTNING_PAYMENT_FAILED",
-  "PREIMAGE_PROVIDING_FAILED",
-  "TRANSFER_FAILED",
   "PENDING_USER_SWAP_RETURN",
   "USER_SWAP_RETURNED",
   "USER_SWAP_RETURN_FAILED",

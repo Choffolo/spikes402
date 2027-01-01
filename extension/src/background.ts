@@ -267,24 +267,62 @@ async function sendFromPopup(destination: string, amountSats?: number): Promise<
   }
   // Same fee rule as page payments: the wallet may not spend more fee than this.
   const maxFeeSats = isBolt11(dest) ? maxFeeSatsFor(amount ?? 0) : undefined;
-  const res = await walletCall<{ preimage?: string; detail: string; feeSats?: number }>("send", {
-    destination: dest,
-    amountSats: amount,
-    ...(maxFeeSats === undefined ? {} : { maxFeeSats }),
-  });
-  await appendHistory({
-    time: new Date().toISOString(),
-    origin: "popup",
-    amountSats: (amount ?? 0) + (res.feeSats ?? 0),
-    priceSats: amount ?? 0,
-    ...(res.feeSats === undefined ? {} : { feeSats: res.feeSats }),
-    destination: truncateDestination(paidTo ?? dest),
-    result: "sent",
-    detail: "Sent.", // never keep the preimage in the history
-  });
-  const sent = amount ?? 0;
-  return { detail: `Sent ${sent} sats${res.feeSats === undefined ? "" : ` (fee ${res.feeSats})`}.` };
+  let reservation: Reservation | undefined;
+  if (isBolt11(dest)) {
+    const reserved = await reservePopup(dest, parseBolt11Info(dest), amount ?? 0, maxFeeSats ?? 0);
+    if (typeof reserved === "string") throw new Error(reserved);
+    reservation = reserved;
+  }
+  try {
+    const res = await walletCall<{ preimage?: string; detail: string; feeSats?: number }>("send", {
+      destination: dest,
+      amountSats: amount,
+      ...(maxFeeSats === undefined ? {} : { maxFeeSats }),
+      ...(reservation?.transferId ? { transferId: reservation.transferId } : {}),
+    });
+    if (reservation) {
+      await finishReservation(reservation.id, { settled: true, feeSats: res.feeSats }, "Sent.");
+    } else {
+      await appendHistory({
+        time: new Date().toISOString(),
+        origin: "popup",
+        amountSats: (amount ?? 0) + (res.feeSats ?? 0),
+        priceSats: amount ?? 0,
+        ...(res.feeSats === undefined ? {} : { feeSats: res.feeSats }),
+        destination: truncateDestination(paidTo ?? dest),
+        result: "sent",
+        detail: "Sent.", // never keep the preimage in the history
+      });
+    }
+    const sent = amount ?? 0;
+    return { detail: `Sent ${sent} sats${res.feeSats === undefined ? "" : ` (fee ${res.feeSats})`}.` };
+  } catch (e) {
+    if (e instanceof WalletCallError && e.uncertain) {
+      if (reservation) {
+        await markUncertain(reservation.id, e.requestId, e.transferId ?? reservation.transferId, UNCERTAIN_POPUP);
+        scheduleReconcile();
+      } else {
+        await appendHistory({
+          time: new Date().toISOString(),
+          origin: "popup",
+          amountSats: amount ?? 0,
+          priceSats: amount ?? 0,
+          destination: truncateDestination(paidTo ?? dest),
+          result: "pending",
+          detail: UNCERTAIN_POPUP,
+        });
+      }
+      throw new Error(UNCERTAIN_POPUP);
+    }
+    if (reservation) await finishReservation(reservation.id, { settled: false }, e instanceof Error ? e.message : String(e));
+    throw e;
+  }
 }
+
+const UNCERTAIN_PAY =
+  "The payment has not been confirmed yet. It may still go through, so it stays counted in your budget until it settles or fails. Do not pay this invoice again.";
+const UNCERTAIN_POPUP =
+  "The payment has not been confirmed yet. It may still go through. Do not pay this invoice again.";
 
 async function handleWebln(msg: PageMsg, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const origin = pageOrigin(sender);
@@ -354,6 +392,7 @@ async function handleWebln(msg: PageMsg, sender: chrome.runtime.MessageSender): 
     const res = await walletCall<{ preimage?: string; detail: string; feeSats?: number }>("send", {
       destination: invoice,
       maxFeeSats: feeSats,
+      transferId: reservation.transferId,
     });
     if (!res.preimage) throw new WalletCallError("The wallet paid, but did not return a preimage.", true);
     await finishReservation(reservation.id, { settled: true, feeSats: res.feeSats }, "Paid.");
@@ -362,11 +401,9 @@ async function handleWebln(msg: PageMsg, sender: chrome.runtime.MessageSender): 
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     if (e instanceof WalletCallError && e.uncertain) {
-      await markUncertain(reservation.id, e.requestId, detail);
+      await markUncertain(reservation.id, e.requestId, e.transferId ?? reservation.transferId, detail);
       scheduleReconcile();
-      throw new Error(
-        "The payment has not been confirmed yet. It may still go through, so it stays counted in your budget until it settles or fails. Do not pay this invoice again.",
-      );
+      throw new Error(UNCERTAIN_PAY);
     }
     await finishReservation(reservation.id, { settled: false }, detail);
     throw e;
@@ -511,12 +548,13 @@ function reserve(p: {
       feeSats: p.feeSats,
       invoice: p.invoice,
       state: "in_flight",
+      transferId: crypto.randomUUID(),
       time: new Date().toISOString(),
     };
     s.spend = recordSpend(spend, today, p.site, cost);
     s.guard = recordPayment(s.guard, clock, { site: p.site, page: p.page, hash: p.info.paymentHash });
-    // A payment without a request id cannot be looked up; its day is over, so is its budget.
-    s.reservations = [...s.reservations.filter((r) => r.requestId || r.day === spend.day), reservation];
+    // A payment without a request or transfer id cannot be looked up; its day is over, so is its budget.
+    s.reservations = [...s.reservations.filter((r) => r.requestId || r.transferId || r.day === spend.day), reservation];
     return { action: "reserved", reservation };
   });
 }
@@ -533,9 +571,11 @@ function finishReservation(
     s.reservations = s.reservations.filter((x) => x.id !== id);
     const reserved = paymentCost(r.amountSats, r.feeSats);
     const actual = outcome.settled ? paymentCost(r.amountSats, outcome.feeSats ?? r.feeSats) : 0;
-    s.spend = adjustSpend(spendForToday(s.spend, todayLocal()), r.day, siteKey(r.origin) ?? r.origin, actual - reserved);
+    if (r.budgeted !== false) {
+      s.spend = adjustSpend(spendForToday(s.spend, todayLocal()), r.day, siteKey(r.origin) ?? r.origin, actual - reserved);
+    }
     s.guard = outcome.settled ? recordSettled(s.guard, readClock(), r.page) : recordFailed(s.guard, r.page, r.hash);
-    pushHistory(s, {
+    const rec: PaymentRecord = {
       time: new Date().toISOString(),
       origin: r.origin,
       amountSats: outcome.settled ? actual : r.amountSats,
@@ -544,16 +584,44 @@ function finishReservation(
       destination: truncateDestination(r.invoice),
       result: outcome.settled ? "sent" : "failed",
       detail,
-    });
+    };
+    const pending = [...s.history].reverse().find((h) => h.result === "pending" && h.origin === r.origin && h.destination === rec.destination);
+    if (pending) Object.assign(pending, rec);
+    else pushHistory(s, rec);
   });
 }
 
-function markUncertain(id: string, requestId: string | undefined, detail: string): Promise<void> {
+/** Popup invoice: remember the hash and a transfer id before the wallet is asked to pay. Not counted in the page budget. */
+function reservePopup(invoice: string, info: Bolt11Info, amountSats: number, feeSats: number): Promise<Reservation | string> {
+  return updateState((s) => {
+    const bad = checkInvoice(info, s.settings.network, s.guard, readClock());
+    if (bad) return bad;
+    const reservation: Reservation = {
+      id: crypto.randomUUID(),
+      origin: "popup",
+      day: todayLocal(),
+      hash: info.paymentHash,
+      amountSats,
+      feeSats,
+      invoice,
+      state: "in_flight",
+      transferId: crypto.randomUUID(),
+      budgeted: false,
+      time: new Date().toISOString(),
+    };
+    s.guard = recordPayment(s.guard, readClock(), { site: "popup", page: "popup", hash: info.paymentHash });
+    s.reservations = [...s.reservations, reservation];
+    return reservation;
+  });
+}
+
+function markUncertain(id: string, requestId: string | undefined, transferId: string | undefined, detail: string): Promise<void> {
   return updateState((s) => {
     const r = s.reservations.find((x) => x.id === id);
     if (!r) return;
     r.state = "uncertain";
     if (requestId) r.requestId = requestId;
+    if (transferId) r.transferId = transferId;
     pushHistory(s, {
       time: new Date().toISOString(),
       origin: r.origin,
@@ -561,7 +629,7 @@ function markUncertain(id: string, requestId: string | undefined, detail: string
       priceSats: r.amountSats,
       destination: truncateDestination(r.invoice),
       result: "pending",
-      detail: `${detail} Not confirmed; still counted in the budget.`,
+      detail: r.budgeted === false ? detail : `${detail} Not confirmed; still counted in the budget.`,
     });
   });
 }
@@ -587,14 +655,22 @@ async function reconcile(): Promise<void> {
   if (reconciling) return;
   reconciling = true;
   try {
-    const todo = (await loadState()).reservations.filter((r) => r.state === "uncertain" && r.requestId);
+    const todo = (await loadState()).reservations.filter((r) => r.state === "uncertain" && (r.requestId || r.transferId));
     let unresolved = false;
     for (const r of todo) {
       try {
-        const res = await walletCall<{ state: "settled" | "failed" | "pending"; feeSats?: number }>("lookupSend", {
-          requestId: r.requestId,
+        const res = await walletCall<{ state: "settled" | "failed" | "pending"; feeSats?: number; requestId?: string }>("lookupSend", {
+          requestId: r.requestId ?? "",
           invoice: r.invoice,
+          transferId: r.transferId,
+          maxFeeSats: r.feeSats,
         });
+        if (res.requestId && res.requestId !== r.requestId) {
+          await updateState((s) => {
+            const cur = s.reservations.find((x) => x.id === r.id);
+            if (cur) cur.requestId = res.requestId;
+          });
+        }
         if (res.state === "settled") {
           await finishReservation(r.id, { settled: true, feeSats: res.feeSats }, "Confirmed later: the payment settled.");
         } else if (res.state === "failed") {
@@ -776,6 +852,7 @@ class WalletCallError extends Error {
     message: string,
     readonly uncertain = false,
     readonly requestId?: string,
+    readonly transferId?: string,
   ) {
     super(message);
   }
@@ -793,8 +870,8 @@ function walletCall<T = unknown>(type: string, extra?: Record<string, unknown>):
         return;
       }
       if (res && typeof res === "object" && "error" in res && res.error) {
-        const r = res as { error: unknown; uncertain?: boolean; requestId?: string };
-        reject(new WalletCallError(String(r.error), !!r.uncertain, r.requestId));
+        const r = res as { error: unknown; uncertain?: boolean; requestId?: string; transferId?: string };
+        reject(new WalletCallError(String(r.error), !!r.uncertain, r.requestId, r.transferId));
         return;
       }
       resolve(res as T);

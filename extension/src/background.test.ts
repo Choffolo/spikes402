@@ -183,6 +183,109 @@ describe("a payment that does not finish in time", () => {
     expect(state().history?.at(-1)).toMatchObject({ result: "sent", amountSats: 6 });
   });
 
+  it("an unknown SSP outcome keeps the reservation and the transfer id", async () => {
+    walletSend = async () => ({
+      error: "The payment may have been paid. Do not pay this invoice again.",
+      uncertain: true,
+      transferId: "swap-1",
+    });
+    const r = await pay("https://evil.example", small());
+    expect(r.error).toMatch(/Do not pay this invoice again/);
+    expect(state().spend?.globalSats).toBe(10);
+    expect(state().reservations?.[0]).toMatchObject({ state: "uncertain", transferId: "swap-1" });
+    expect(state().history?.[0].result).toBe("pending");
+  });
+
+  it("a popup send with an unknown outcome warns not to pay again", async () => {
+    walletSend = async () => ({ error: "Failed to contact SSP", uncertain: true });
+    const invoice = small();
+    const r = await call({ type: "send", destination: invoice }, ext);
+    expect(r.error).toMatch(/Do not pay this invoice again/);
+    expect(r.error).not.toMatch(/budget/);
+    expect(state().history?.at(-1)).toMatchObject({ result: "pending", origin: "popup" });
+    expect(state().reservations?.[0]?.transferId).toBeTruthy();
+    expect(sends[0]?.transferId).toBe(state().reservations?.[0]?.transferId);
+    const again = await call({ type: "send", destination: invoice }, ext);
+    expect(again.error).toMatch(/already paid|being paid/);
+    walletLookup = async () => ({ state: "settled", feeSats: 0 });
+    await call({ type: "getState" }, ext);
+    await vi.waitFor(() => expect(state().reservations).toHaveLength(0));
+    expect(state().history?.at(-1)?.result).toBe("sent");
+  });
+
+  it("stores a transfer id on the reservation before the wallet is asked to pay", async () => {
+    let release: (v: Reply) => void = () => undefined;
+    walletSend = () => new Promise((resolve) => (release = resolve));
+    const p = pay("https://evil.example", small());
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    expect(state().reservations?.[0]?.transferId).toBe(sends[0].transferId);
+    release(OK());
+    expect((await p).error).toBeUndefined();
+  });
+
+  it("a GraphQL error while waiting for the preimage leaves the reservation uncertain", async () => {
+    const invoice = small();
+    walletSend = async (msg) => ({
+      error: "Timed out waiting for the Lightning payment preimage.",
+      uncertain: true,
+      requestId: "req-1",
+      transferId: msg.transferId,
+    });
+    const r = await pay("https://evil.example", invoice);
+    expect(r.error).toMatch(/Do not pay this invoice again/);
+    expect(state().spend?.globalSats).toBe(10);
+    expect(state().reservations?.[0]).toMatchObject({ state: "uncertain", requestId: "req-1" });
+    expect(state().reservations?.[0]?.transferId).toBe(sends[0].transferId);
+    const again = await pay("https://other.example", invoice);
+    expect(again.error).toMatch(/already paid|being paid/);
+    expect(sends).toHaveLength(1);
+  });
+
+  it("two popup sends of the same invoice pay it once", async () => {
+    let release: (v: Reply) => void = () => undefined;
+    walletSend = () => new Promise((resolve) => (release = resolve));
+    const invoice = small();
+    const first = call({ type: "send", destination: invoice }, ext);
+    const second = call({ type: "send", destination: invoice }, ext);
+    await vi.waitFor(() => expect(sends.length).toBeGreaterThan(0));
+    const refused = await Promise.race([
+      first.then((r) => r.error),
+      second.then((r) => r.error),
+      tick(50).then(() => undefined),
+    ]);
+    expect(refused).toMatch(/already paid|being paid/);
+    expect(sends).toHaveLength(1);
+    release(OK());
+    const results = await Promise.all([first, second]);
+    expect(results.filter((r) => !r.error)).toHaveLength(1);
+  });
+
+  it("a popup send cannot pay an invoice a page payment is already sending", async () => {
+    let release: (v: Reply) => void = () => undefined;
+    walletSend = () => new Promise((resolve) => (release = resolve));
+    const invoice = small();
+    const page = pay("https://evil.example", invoice);
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    const popup = await call({ type: "send", destination: invoice }, ext);
+    expect(popup.error).toMatch(/already paid|being paid/);
+    expect(sends).toHaveLength(1);
+    release(OK());
+    expect((await page).error).toBeUndefined();
+  });
+
+  it("a GraphQL error after the send keeps the reservation", async () => {
+    walletSend = async (msg) => ({
+      error: "Failed to execute GraphQL query",
+      uncertain: true,
+      transferId: msg.transferId,
+    });
+    const r = await pay("https://evil.example", small());
+    expect(r.error).toMatch(/Do not pay this invoice again/);
+    expect(state().spend?.globalSats).toBe(10);
+    expect(state().reservations?.[0]?.state).toBe("uncertain");
+    expect(state().reservations?.[0]?.transferId).toBe(sends[0].transferId);
+  });
+
   it("a clear wallet failure releases the reservation at once", async () => {
     walletSend = async () => ({ error: "Insufficient balance" });
     const r = await pay("https://evil.example", small());

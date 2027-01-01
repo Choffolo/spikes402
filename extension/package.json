@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build && node scripts/copy-static.mjs",
+    "build:e2e": "tsc --noEmit && SPIKES402_FAKE_WALLET=1 vite build && node scripts/copy-static.mjs",
     "test": "vitest run",
     "lint": "eslint src scripts --max-warnings=0",
     "audit": "npm audit --omit=dev",

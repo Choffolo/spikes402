@@ -63,6 +63,9 @@ export type Reservation = {
   invoice: string;
   state: "in_flight" | "uncertain";
   requestId?: string; // Spark Lightning send request id, once known
+  transferId?: string; // Spark swap id, chosen before the send so it can be looked up
+  /** False for a popup send: it is tracked and reconciled, but not counted in the page budget. */
+  budgeted?: boolean;
   time: string; // ISO
 };
 

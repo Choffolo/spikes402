@@ -44,10 +44,15 @@ function buildContentScripts(): Plugin {
   };
 }
 
+const fakeWallet = process.env.SPIKES402_FAKE_WALLET === "1";
+
 export default defineConfig({
   base: "./",
   publicDir: false,
   plugins: [flattenExtensionHtml(), buildContentScripts()],
+  resolve: {
+    alias: fakeWallet ? [{ find: "./wallet-backend", replacement: resolve(__dirname, "src/fake-wallet-backend.ts") }] : [],
+  },
   build: {
     outDir: "dist",
     emptyOutDir: true,

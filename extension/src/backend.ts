@@ -14,10 +14,18 @@ export type WalletBackend = {
   send(
     destination: string,
     amountSats?: number,
-    opts?: { maxFeeSats?: number },
+    opts?: { maxFeeSats?: number; transferId?: string },
   ): Promise<{ preimage?: string; detail: string; feeSats?: number }>;
-  /** Ask the wallet what became of a Lightning payment that did not finish in time. */
-  lookupSend(requestId: string, invoice: string): Promise<{ state: "settled" | "failed" | "pending"; feeSats?: number }>;
+  /**
+   * Ask the wallet what became of a Lightning payment that did not finish in time.
+   * requestId is the Spark send request when we have one; transferId is the
+   * swap id from SparkSendOutcomeUnknownError when the SSP never answered.
+   */
+  lookupSend(
+    requestId: string,
+    invoice: string,
+    opts?: { transferId?: string; maxFeeSats?: number },
+  ): Promise<{ state: "settled" | "failed" | "pending"; feeSats?: number; requestId?: string }>;
 };
 
 export class WalletError extends Error {
@@ -35,10 +43,37 @@ export class PaymentPendingError extends WalletError {
   constructor(
     message: string,
     readonly requestId: string,
+    readonly transferId?: string,
   ) {
     super(message);
     this.name = "PaymentPendingError";
   }
+}
+
+/**
+ * True when a Lightning send may already have started and the invoice may
+ * have been paid. Clear refusals (bad invoice, fee, balance) stay failures.
+ */
+export function isUnknownLightningSend(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const name = (e as { name?: string }).name ?? "";
+  const msg = e instanceof Error ? e.message : String((e as { message?: unknown }).message ?? "");
+  if (name === "SparkSendOutcomeUnknownError" || name === "SparkLightningSendRefusedError") return true;
+  if (/Failed to contact SSP|Failed to execute GraphQL query/i.test(msg)) return true;
+  if (isClearSendRefusal(name, msg)) return false;
+  // The swap may already exist: anything that is not a clear refusal is unknown.
+  return true;
+}
+
+function isClearSendRefusal(name: string, msg: string): boolean {
+  if (name === "SparkValidationError" || name === "WalletError" || name === "InvoiceError") return true;
+  return /insufficient|not enough|balance|locked|expired|checksum|malformed|another Bitcoin network|fee (cap|too)|maxFeeSats/i.test(msg);
+}
+
+export function unknownSendTransferId(e: unknown): string | undefined {
+  if (!e || typeof e !== "object") return undefined;
+  const id = (e as { transferId?: unknown }).transferId;
+  return typeof id === "string" && id ? id : undefined;
 }
 
 export { lightningHint } from "./spark-util";
