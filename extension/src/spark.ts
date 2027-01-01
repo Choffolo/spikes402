@@ -1,6 +1,6 @@
 import { SparkWallet } from "@buildonspark/spark-sdk";
 import type { WalletBackend } from "./backend";
-import { PaymentPendingError, WalletError } from "./backend";
+import { PaymentPendingError, WalletError, isUnknownLightningSend, unknownSendTransferId } from "./backend";
 import { assertPreimageMatchesInvoice, isBolt11, parseBolt11AmountSats } from "./invoice";
 import {
   feeSatsFromSendRequest,
@@ -61,15 +61,23 @@ export const sparkBackend: WalletBackend = {
     return { balanceSats: Number.isFinite(sats) ? sats : 0, pubkey };
   },
 
-  async lookupSend(requestId, invoice) {
-    const req = await need().getLightningSendRequest(requestId);
+  async lookupSend(requestId, invoice, opts) {
+    const w = need();
+    let id = requestId;
+    if (!id && opts?.transferId) {
+      const resumed = await resumeUnknownSend(w, invoice, opts.transferId, opts.maxFeeSats);
+      if (resumed.state !== "pending" || !resumed.requestId) return resumed;
+      id = resumed.requestId;
+    }
+    if (!id) return { state: "pending" };
+    const req = await w.getLightningSendRequest(id);
     const preimage = sendRequestHasPreimage(req);
     if (preimage) {
       await assertPreimageMatchesInvoice(invoice, preimage);
-      return { state: "settled", feeSats: feeSatsFromSendRequest(req) };
+      return { state: "settled", feeSats: feeSatsFromSendRequest(req), requestId: id };
     }
-    if (sendRequestFailed(req?.status)) return { state: "failed" };
-    return { state: "pending" };
+    if (sendRequestFailed(req?.status)) return { state: "failed", requestId: id };
+    return { state: "pending", requestId: id };
   },
 
   async receiveLightning(amountSats) {
@@ -99,11 +107,23 @@ export const sparkBackend: WalletBackend = {
       const amount = amountSats !== undefined && amountSats > 0 ? amountSats : undefined;
       // The same fee rule the budget uses, from the amount that will be paid.
       const maxFeeSats = opts?.maxFeeSats ?? maxFeeSatsFor(amount ?? parseBolt11AmountSats(dest) ?? 10);
-      const payment = await w.payLightningInvoice({
-        invoice: dest,
-        maxFeeSats,
-        ...(amount !== undefined ? { amountSatsToSend: amount } : {}),
-      });
+      let payment;
+      try {
+        payment = await w.payLightningInvoice({
+          invoice: dest,
+          maxFeeSats,
+          ...(amount !== undefined ? { amountSatsToSend: amount } : {}),
+        });
+      } catch (e) {
+        if (isUnknownLightningSend(e)) {
+          throw new PaymentPendingError(
+            "The payment may have been paid. Do not pay this invoice again.",
+            "",
+            unknownSendTransferId(e),
+          );
+        }
+        throw e;
+      }
       if (!payment || !("id" in payment) || !payment.id) {
         throw new WalletError("The payment did not return a Lightning send request (no preimage).");
       }
@@ -151,4 +171,49 @@ async function waitForPreimage(
     await new Promise((r) => setTimeout(r, i < FAST_POLL_ATTEMPTS ? FAST_POLL_MS : SLOW_POLL_MS));
   }
   throw new PaymentPendingError("Timed out waiting for the Lightning payment preimage.", id);
+}
+
+type ResumeWallet = SparkWallet & {
+  resumeLightningSend?: (p: { invoice: string; transferId: string; maxFeeSats: number }) => Promise<{
+    id?: string;
+    status?: string;
+    paymentPreimage?: string;
+    fee?: { originalValue?: number; originalUnit?: string };
+  }>;
+  resolveSendOutcome?: (transferId: string) => Promise<{ kind: string }>;
+};
+
+/** Ask the SDK about a send whose SSP answer never arrived. 0.17 has resumeLightningSend; 0.16 only resolveSendOutcome. */
+async function resumeUnknownSend(
+  w: SparkWallet,
+  invoice: string,
+  transferId: string,
+  maxFeeSats?: number,
+): Promise<{ state: "settled" | "failed" | "pending"; feeSats?: number; requestId?: string }> {
+  const wallet = w as ResumeWallet;
+  if (typeof wallet.resumeLightningSend === "function") {
+    try {
+      const req = await wallet.resumeLightningSend({
+        invoice,
+        transferId,
+        maxFeeSats: maxFeeSats ?? maxFeeSatsFor(parseBolt11AmountSats(invoice) ?? 10),
+      });
+      const preimage = sendRequestHasPreimage(req);
+      if (preimage) {
+        await assertPreimageMatchesInvoice(invoice, preimage);
+        return { state: "settled", feeSats: feeSatsFromSendRequest(req), requestId: req.id };
+      }
+      if (sendRequestFailed(req?.status)) return { state: "failed", requestId: req.id };
+      return { state: "pending", requestId: req.id };
+    } catch (e) {
+      if (isUnknownLightningSend(e)) return { state: "pending" };
+      // Fall through: resolveSendOutcome can still say the swap came back.
+    }
+  }
+  if (typeof wallet.resolveSendOutcome === "function") {
+    const outcome = await wallet.resolveSendOutcome(transferId);
+    if (outcome.kind === "notSent") return { state: "failed" };
+    if (outcome.kind === "committed") return { state: "settled" };
+  }
+  return { state: "pending" };
 }

@@ -104,9 +104,10 @@ site gets at most one automatic payment every 5 seconds: in those cases the
 popup asks only to **pay this time** or **not pay**. An invoice that was already
 paid, for another network, or that has expired is refused.
 
-If a payment is slow (no answer after 60 seconds) it is not counted as
-failed: it stays in your budget until the wallet confirms that it settled
-or failed, and the page shows an error. Do not pay the same invoice again.
+If a payment is slow (no answer after 60 seconds) or the wallet cannot
+tell whether it went through, it is not counted as failed: it stays in
+your budget until the wallet confirms that it settled or failed, and the
+page shows an error. Do not pay the same invoice again.
 
 **Transaction history** in the popup lists the last 20 payments: site, time,
 price, fee and total.

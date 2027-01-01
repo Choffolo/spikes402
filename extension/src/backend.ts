@@ -16,8 +16,16 @@ export type WalletBackend = {
     amountSats?: number,
     opts?: { maxFeeSats?: number },
   ): Promise<{ preimage?: string; detail: string; feeSats?: number }>;
-  /** Ask the wallet what became of a Lightning payment that did not finish in time. */
-  lookupSend(requestId: string, invoice: string): Promise<{ state: "settled" | "failed" | "pending"; feeSats?: number }>;
+  /**
+   * Ask the wallet what became of a Lightning payment that did not finish in time.
+   * requestId is the Spark send request when we have one; transferId is the
+   * swap id from SparkSendOutcomeUnknownError when the SSP never answered.
+   */
+  lookupSend(
+    requestId: string,
+    invoice: string,
+    opts?: { transferId?: string; maxFeeSats?: number },
+  ): Promise<{ state: "settled" | "failed" | "pending"; feeSats?: number; requestId?: string }>;
 };
 
 export class WalletError extends Error {
@@ -35,10 +43,25 @@ export class PaymentPendingError extends WalletError {
   constructor(
     message: string,
     readonly requestId: string,
+    readonly transferId?: string,
   ) {
     super(message);
     this.name = "PaymentPendingError";
   }
+}
+
+/** True when a Lightning send may still have paid the invoice. */
+export function isUnknownLightningSend(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const name = (e as { name?: string }).name;
+  const msg = e instanceof Error ? e.message : String((e as { message?: unknown }).message ?? "");
+  return name === "SparkSendOutcomeUnknownError" || /Failed to contact SSP/i.test(msg);
+}
+
+export function unknownSendTransferId(e: unknown): string | undefined {
+  if (!e || typeof e !== "object") return undefined;
+  const id = (e as { transferId?: unknown }).transferId;
+  return typeof id === "string" && id ? id : undefined;
 }
 
 export { lightningHint } from "./spark-util";

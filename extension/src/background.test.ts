@@ -183,6 +183,26 @@ describe("a payment that does not finish in time", () => {
     expect(state().history?.at(-1)).toMatchObject({ result: "sent", amountSats: 6 });
   });
 
+  it("an unknown SSP outcome keeps the reservation and the transfer id", async () => {
+    walletSend = async () => ({
+      error: "The payment may have been paid. Do not pay this invoice again.",
+      uncertain: true,
+      transferId: "swap-1",
+    });
+    const r = await pay("https://evil.example", small());
+    expect(r.error).toMatch(/Do not pay this invoice again/);
+    expect(state().spend?.globalSats).toBe(10);
+    expect(state().reservations?.[0]).toMatchObject({ state: "uncertain", transferId: "swap-1" });
+    expect(state().history?.[0].result).toBe("pending");
+  });
+
+  it("a popup send with an unknown outcome warns not to pay again", async () => {
+    walletSend = async () => ({ error: "Failed to contact SSP", uncertain: true, transferId: "swap-2" });
+    const r = await call({ type: "send", destination: small() }, ext);
+    expect(r.error).toMatch(/Do not pay this invoice again/);
+    expect(state().history?.at(-1)).toMatchObject({ result: "pending", origin: "popup" });
+  });
+
   it("a clear wallet failure releases the reservation at once", async () => {
     walletSend = async () => ({ error: "Insufficient balance" });
     const r = await pay("https://evil.example", small());

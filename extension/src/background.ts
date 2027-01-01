@@ -267,24 +267,43 @@ async function sendFromPopup(destination: string, amountSats?: number): Promise<
   }
   // Same fee rule as page payments: the wallet may not spend more fee than this.
   const maxFeeSats = isBolt11(dest) ? maxFeeSatsFor(amount ?? 0) : undefined;
-  const res = await walletCall<{ preimage?: string; detail: string; feeSats?: number }>("send", {
-    destination: dest,
-    amountSats: amount,
-    ...(maxFeeSats === undefined ? {} : { maxFeeSats }),
-  });
-  await appendHistory({
-    time: new Date().toISOString(),
-    origin: "popup",
-    amountSats: (amount ?? 0) + (res.feeSats ?? 0),
-    priceSats: amount ?? 0,
-    ...(res.feeSats === undefined ? {} : { feeSats: res.feeSats }),
-    destination: truncateDestination(paidTo ?? dest),
-    result: "sent",
-    detail: "Sent.", // never keep the preimage in the history
-  });
-  const sent = amount ?? 0;
-  return { detail: `Sent ${sent} sats${res.feeSats === undefined ? "" : ` (fee ${res.feeSats})`}.` };
+  try {
+    const res = await walletCall<{ preimage?: string; detail: string; feeSats?: number }>("send", {
+      destination: dest,
+      amountSats: amount,
+      ...(maxFeeSats === undefined ? {} : { maxFeeSats }),
+    });
+    await appendHistory({
+      time: new Date().toISOString(),
+      origin: "popup",
+      amountSats: (amount ?? 0) + (res.feeSats ?? 0),
+      priceSats: amount ?? 0,
+      ...(res.feeSats === undefined ? {} : { feeSats: res.feeSats }),
+      destination: truncateDestination(paidTo ?? dest),
+      result: "sent",
+      detail: "Sent.", // never keep the preimage in the history
+    });
+    const sent = amount ?? 0;
+    return { detail: `Sent ${sent} sats${res.feeSats === undefined ? "" : ` (fee ${res.feeSats})`}.` };
+  } catch (e) {
+    if (e instanceof WalletCallError && e.uncertain) {
+      await appendHistory({
+        time: new Date().toISOString(),
+        origin: "popup",
+        amountSats: amount ?? 0,
+        priceSats: amount ?? 0,
+        destination: truncateDestination(paidTo ?? dest),
+        result: "pending",
+        detail: UNCERTAIN_PAY,
+      });
+      throw new Error(UNCERTAIN_PAY);
+    }
+    throw e;
+  }
 }
+
+const UNCERTAIN_PAY =
+  "The payment has not been confirmed yet. It may still go through, so it stays counted in your budget until it settles or fails. Do not pay this invoice again.";
 
 async function handleWebln(msg: PageMsg, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const origin = pageOrigin(sender);
@@ -362,11 +381,9 @@ async function handleWebln(msg: PageMsg, sender: chrome.runtime.MessageSender): 
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     if (e instanceof WalletCallError && e.uncertain) {
-      await markUncertain(reservation.id, e.requestId, detail);
+      await markUncertain(reservation.id, e.requestId, e.transferId, detail);
       scheduleReconcile();
-      throw new Error(
-        "The payment has not been confirmed yet. It may still go through, so it stays counted in your budget until it settles or fails. Do not pay this invoice again.",
-      );
+      throw new Error(UNCERTAIN_PAY);
     }
     await finishReservation(reservation.id, { settled: false }, detail);
     throw e;
@@ -515,8 +532,8 @@ function reserve(p: {
     };
     s.spend = recordSpend(spend, today, p.site, cost);
     s.guard = recordPayment(s.guard, clock, { site: p.site, page: p.page, hash: p.info.paymentHash });
-    // A payment without a request id cannot be looked up; its day is over, so is its budget.
-    s.reservations = [...s.reservations.filter((r) => r.requestId || r.day === spend.day), reservation];
+    // A payment without a request or transfer id cannot be looked up; its day is over, so is its budget.
+    s.reservations = [...s.reservations.filter((r) => r.requestId || r.transferId || r.day === spend.day), reservation];
     return { action: "reserved", reservation };
   });
 }
@@ -548,12 +565,13 @@ function finishReservation(
   });
 }
 
-function markUncertain(id: string, requestId: string | undefined, detail: string): Promise<void> {
+function markUncertain(id: string, requestId: string | undefined, transferId: string | undefined, detail: string): Promise<void> {
   return updateState((s) => {
     const r = s.reservations.find((x) => x.id === id);
     if (!r) return;
     r.state = "uncertain";
     if (requestId) r.requestId = requestId;
+    if (transferId) r.transferId = transferId;
     pushHistory(s, {
       time: new Date().toISOString(),
       origin: r.origin,
@@ -587,14 +605,22 @@ async function reconcile(): Promise<void> {
   if (reconciling) return;
   reconciling = true;
   try {
-    const todo = (await loadState()).reservations.filter((r) => r.state === "uncertain" && r.requestId);
+    const todo = (await loadState()).reservations.filter((r) => r.state === "uncertain" && (r.requestId || r.transferId));
     let unresolved = false;
     for (const r of todo) {
       try {
-        const res = await walletCall<{ state: "settled" | "failed" | "pending"; feeSats?: number }>("lookupSend", {
-          requestId: r.requestId,
+        const res = await walletCall<{ state: "settled" | "failed" | "pending"; feeSats?: number; requestId?: string }>("lookupSend", {
+          requestId: r.requestId ?? "",
           invoice: r.invoice,
+          transferId: r.transferId,
+          maxFeeSats: r.feeSats,
         });
+        if (res.requestId && res.requestId !== r.requestId) {
+          await updateState((s) => {
+            const cur = s.reservations.find((x) => x.id === r.id);
+            if (cur) cur.requestId = res.requestId;
+          });
+        }
         if (res.state === "settled") {
           await finishReservation(r.id, { settled: true, feeSats: res.feeSats }, "Confirmed later: the payment settled.");
         } else if (res.state === "failed") {
@@ -776,6 +802,7 @@ class WalletCallError extends Error {
     message: string,
     readonly uncertain = false,
     readonly requestId?: string,
+    readonly transferId?: string,
   ) {
     super(message);
   }
@@ -793,8 +820,8 @@ function walletCall<T = unknown>(type: string, extra?: Record<string, unknown>):
         return;
       }
       if (res && typeof res === "object" && "error" in res && res.error) {
-        const r = res as { error: unknown; uncertain?: boolean; requestId?: string };
-        reject(new WalletCallError(String(r.error), !!r.uncertain, r.requestId));
+        const r = res as { error: unknown; uncertain?: boolean; requestId?: string; transferId?: string };
+        reject(new WalletCallError(String(r.error), !!r.uncertain, r.requestId, r.transferId));
         return;
       }
       resolve(res as T);

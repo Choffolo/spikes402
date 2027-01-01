@@ -63,6 +63,7 @@ export type Reservation = {
   invoice: string;
   state: "in_flight" | "uncertain";
   requestId?: string; // Spark Lightning send request id, once known
+  transferId?: string; // Spark swap id when the SSP never answered
   time: string; // ISO
 };
 
