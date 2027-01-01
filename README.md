@@ -200,10 +200,9 @@ down past it.
 ```
 
 Every key is optional. `slow_mode: "keep"` means that once slow mode
-is on, a remote or dashboard change cannot turn it off. A pause an
-operator starts while the Drover link is down also stays. If the
-autopilot itself started the pause, restoring the pre-outage state
-when the link returns is allowed. `link_loss:
+is on, a remote or dashboard change cannot turn it off. Autopilot
+restore never unpauses: every pause in force when the link returns
+stays until a local admin unpauses. `link_loss:
 "slow"` means autopilot cannot be `keep`. `no_free_bots` turns a
 `free` bot policy into `block`. When `min_price_sats` is set, an
 `ssh_gate.price` below that minimum is raised to it, and a missing

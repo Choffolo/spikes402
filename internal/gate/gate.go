@@ -201,6 +201,7 @@ type Gate struct {
 	// config cannot change it; SetSSHGate may turn the gate off or
 	// change price and allow_seconds, but the binary stays this path.
 	localSSHHelper string
+	sshGateMu      sync.Mutex
 
 	nodeLog  rateLog // why no invoice was offered
 	classLog rateLog // bot classifications

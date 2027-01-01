@@ -100,7 +100,11 @@ func sshSpentKey(id string) string { return "ssh:" + id }
 
 func sshResource(ip string) string { return hashResource("SSH " + ip) }
 
-func (g *Gate) sshEnabled() bool { return g.opt.SSHGate != nil && g.ssh != nil }
+func (g *Gate) sshEnabled() bool {
+	g.sshGateMu.Lock()
+	defer g.sshGateMu.Unlock()
+	return g.opt.SSHGate != nil && g.ssh != nil
+}
 
 // LocalSSHHelper is the helper path from the local config file, or ""
 // when ssh_gate was not set at startup. Drover cannot change it.
@@ -109,6 +113,8 @@ func (g *Gate) LocalSSHHelper() string { return g.localSSHHelper }
 // LiveSSHGate is a copy of the ssh_gate in force, or nil when the knock
 // is off.
 func (g *Gate) LiveSSHGate() *SSHGate {
+	g.sshGateMu.Lock()
+	defer g.sshGateMu.Unlock()
 	if g.opt.SSHGate == nil {
 		return nil
 	}
@@ -140,6 +146,8 @@ func (g *Gate) SetSSHGate(sg *SSHGate) error {
 	if err := CheckSSHGate(sg); err != nil {
 		return err
 	}
+	g.sshGateMu.Lock()
+	defer g.sshGateMu.Unlock()
 	if sg != nil && g.ssh == nil {
 		g.ssh = g.opt.SSHState
 		if g.ssh == nil {

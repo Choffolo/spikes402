@@ -1,6 +1,16 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,32 +154,149 @@ func TestApplyDroverClampsSSHPrice(t *testing.T) {
 func TestSSHRevertClampsPrice(t *testing.T) {
 	local := "/usr/local/sbin/spikes402-ssh-allow"
 	g := applyGate(t, gate.Options{
-		SSHGate:  &gate.SSHGate{Helper: local, AllowSeconds: 60, Price: &gate.LoginPrice{BaseSats: 10}},
+		SSHGate:  &gate.SSHGate{Helper: local, AllowSeconds: 60, Price: &gate.LoginPrice{BaseSats: 10, MaxSats: 80}},
 		SSHAllow: func(string, int) error { return nil },
 	})
-	droverCfg = &config.Config{
+	cfg := &config.Config{
 		PriceSats: 10, Protect: []string{"/premium/**"},
-		SSHGate:         &gate.SSHGate{Helper: local, Price: &gate.LoginPrice{BaseSats: 10}},
+		SSHGate:         &gate.SSHGate{Helper: local, Price: &gate.LoginPrice{BaseSats: 10, MaxSats: 80}},
 		ProtectionFloor: &config.ProtectionFloor{MinPriceSats: 5},
 	}
-	t.Cleanup(func() { droverCfg = nil })
+	droverCfg = cfg
 
-	low := 1
-	prev := toGateSSH(g, &drover.SSHGate{Helper: local, AllowSeconds: 60, Price: &low})
-	if err := setLiveSSHGate(g, prev); err != nil {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if live := g.LiveSSHGate(); live == nil || live.Price == nil || live.Price.BaseSats < 5 {
+	var ver atomic.Int32
+	ver.Store(1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/register", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"group_id":"shop-a","instance_id":"web-1"}`))
+	})
+	mux.HandleFunc("POST /v1/config", func(w http.ResponseWriter, r *http.Request) {
+		sc := signedSSHConfig(t, priv, int(ver.Load()), local)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sc)
+	})
+	srv := httptest.NewTLSServer(mux)
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	tok := filepath.Join(dir, "group.token")
+	ca := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(tok, []byte("dvg1_test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cert := srv.Certificate()
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client, err := drover.OpenClient(drover.Config{
+		URL: srv.URL, TokenFile: tok, InstanceID: "web-1",
+		CAPin: drover.PinOfDER(cert.Raw), CACertFile: ca,
+		VerifyKeys: []string{hex.EncodeToString(pub)}, PullInterval: "1s",
+	}, filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Allow = func(sc drover.SignedConfig) error { return cfg.CheckDroverSettings(sc.Settings) }
+	cfg.Drover = &drover.Config{InstanceID: "web-1", PullInterval: "1s"}
+	startDroverLoop(client, g, cfg)
+
+	waitLast := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		path := filepath.Join(dir, "state", "drover-last-good.json")
+		for time.Now().Before(deadline) {
+			b, err := os.ReadFile(path)
+			if err == nil {
+				var sc drover.SignedConfig
+				if json.Unmarshal(b, &sc) == nil && sc.Version >= want {
+					return
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("last good version %d not stored", want)
+	}
+	waitAllow := func(allow int, minPrice int64) {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			live := g.LiveSSHGate()
+			if live != nil && live.AllowSeconds == allow && live.Price != nil && live.Price.BaseSats >= minPrice {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		live := g.LiveSSHGate()
+		price := int64(-1)
+		if live != nil && live.Price != nil {
+			price = live.Price.BaseSats
+		}
+		t.Fatalf("ssh gate not ready: %+v price=%d", live, price)
+	}
+	waitLast(1)
+	ver.Store(2) // lower the SSH price
+	waitLast(2)
+	waitAllow(60, 5)
+	if live := g.LiveSSHGate(); live.Price.MaxSats != 80 {
+		t.Fatalf("max_sats lost on clamp: %+v", live.Price)
+	}
+	ver.Store(3) // second unconfirmed ssh change
+	waitLast(3)
+	waitAllow(20, 5)
+	// The confirm-or-revert timer restores allow_seconds 60 from the
+	// previous signed ssh_gate, whose stored price is still 1.
+	waitAllow(60, 5)
+	live := g.LiveSSHGate()
+	if live == nil || live.Price == nil || live.Price.BaseSats < 5 {
 		t.Fatalf("revert restored a below-floor ssh price: %+v", live)
 	}
+	if live.Price.MaxSats != 80 {
+		t.Fatalf("revert dropped max_sats: %+v", live.Price)
+	}
+}
 
-	prev = toGateSSH(g, &drover.SSHGate{Helper: local, AllowSeconds: 60})
-	if err := setLiveSSHGate(g, prev); err != nil {
+func signedSSHConfig(t *testing.T, priv ed25519.PrivateKey, ver int, helper string) drover.SignedConfig {
+	t.Helper()
+	price := 2
+	sshPrice := 10
+	allow := 60
+	revert := ""
+	switch ver {
+	case 2:
+		sshPrice = 1
+	case 3:
+		sshPrice = 1
+		allow = 20
+		revert = "1s"
+	}
+	sc := drover.SignedConfig{
+		GroupConfig: drover.GroupConfig{
+			Version:            ver,
+			ExpiresAt:          time.Now().Add(time.Hour),
+			SSHGateRevertAfter: revert,
+			Settings: drover.Settings{
+				PriceSats: &price,
+				SSHGate:   &drover.SSHGate{Helper: helper, AllowSeconds: allow, Price: &sshPrice},
+			},
+		},
+		GroupID: "shop-a", InstanceID: "web-1", Alg: "ed25519",
+	}
+	body := struct {
+		drover.GroupConfig
+		GroupID    string `json:"group_id"`
+		InstanceID string `json:"instance_id"`
+		Alg        string `json:"alg"`
+	}{GroupConfig: sc.GroupConfig, GroupID: sc.GroupID, InstanceID: sc.InstanceID, Alg: "ed25519"}
+	msg, err := json.Marshal(body)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if live := g.LiveSSHGate(); live == nil || live.Price == nil || live.Price.BaseSats < 5 {
-		t.Fatalf("revert restored a missing ssh price: %+v", live)
-	}
+	sc.Sig = hex.EncodeToString(ed25519.Sign(priv, msg))
+	return sc
 }
 
 func TestSlowModeKeepHoldsOperatorPauseDuringOutage(t *testing.T) {
@@ -229,8 +356,51 @@ func TestSlowModeKeepAllowsAutopilotRestore(t *testing.T) {
 		t.Fatal("autopilot did not pause")
 	}
 	handlePull(g, a, now, droverVer(2), nil, "failed")
-	if g.Settings().Paused {
-		t.Fatal("autopilot-started pause should restore the pre-outage state")
+	if !g.Settings().Paused {
+		t.Fatal("slow_mode keep unpaused on autopilot restore")
+	}
+}
+
+func TestSlowModeKeepLinkLossOperatorPauseSameDifficulty(t *testing.T) {
+	g := applyGate(t, gate.Options{
+		PriceSats: 10, Protect: []string{"/premium/**"},
+		Autopilot:           gate.Autopilot{Mode: gate.AutopilotPause},
+		PausedPoWDifficulty: 32,
+	})
+	droverCfg = &config.Config{
+		PriceSats: 10, Protect: []string{"/premium/**"}, PausedPoWDifficulty: 32,
+		ProtectionFloor: &config.ProtectionFloor{SlowMode: "keep", LinkLoss: "slow"},
+		Autopilot:       gate.Autopilot{Mode: gate.AutopilotPause},
+	}
+	t.Cleanup(func() { droverCfg = nil })
+	live := g.Settings()
+	live.Autopilot = droverCfg.Autopilot
+	live.PausedPoWDifficulty = 32
+	if err := g.UpdateSettings(live); err != nil {
+		t.Fatal(err)
+	}
+	a, now := newAutopilot(g), time.Now()
+	d := droverVer(1)
+	off := false
+	d.Config.Settings.Paused = &off
+	handlePull(g, a, now, d, nil, "")
+	for i := 0; i < 3; i++ {
+		handlePull(g, a, now, unreachable(d, false), errDown, "failed")
+	}
+	if !g.Settings().Paused {
+		t.Fatal("link_loss slow did not pause")
+	}
+	s := g.Settings()
+	s.Paused = true
+	s.PausedPoWDifficulty = 32
+	if err := g.UpdateSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	d2 := droverVer(2)
+	d2.Config.Settings.Paused = &off
+	handlePull(g, a, now, d2, nil, "failed")
+	if !g.Settings().Paused {
+		t.Fatal("operator pause at the same difficulty was lifted when Drover returned paused:false")
 	}
 }
 
