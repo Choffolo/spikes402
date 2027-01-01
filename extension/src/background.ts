@@ -267,43 +267,64 @@ async function sendFromPopup(destination: string, amountSats?: number): Promise<
   }
   // Same fee rule as page payments: the wallet may not spend more fee than this.
   const maxFeeSats = isBolt11(dest) ? maxFeeSatsFor(amount ?? 0) : undefined;
+  let reservation: Reservation | undefined;
+  if (isBolt11(dest)) {
+    const info = parseBolt11Info(dest);
+    const s = await loadState();
+    const bad = checkInvoice(info, s.settings.network, s.guard, readClock());
+    if (bad) throw new Error(bad);
+    reservation = await reservePopup(dest, info.paymentHash, amount ?? 0, maxFeeSats ?? 0);
+  }
   try {
     const res = await walletCall<{ preimage?: string; detail: string; feeSats?: number }>("send", {
       destination: dest,
       amountSats: amount,
       ...(maxFeeSats === undefined ? {} : { maxFeeSats }),
+      ...(reservation?.transferId ? { transferId: reservation.transferId } : {}),
     });
-    await appendHistory({
-      time: new Date().toISOString(),
-      origin: "popup",
-      amountSats: (amount ?? 0) + (res.feeSats ?? 0),
-      priceSats: amount ?? 0,
-      ...(res.feeSats === undefined ? {} : { feeSats: res.feeSats }),
-      destination: truncateDestination(paidTo ?? dest),
-      result: "sent",
-      detail: "Sent.", // never keep the preimage in the history
-    });
+    if (reservation) {
+      await finishReservation(reservation.id, { settled: true, feeSats: res.feeSats }, "Sent.");
+    } else {
+      await appendHistory({
+        time: new Date().toISOString(),
+        origin: "popup",
+        amountSats: (amount ?? 0) + (res.feeSats ?? 0),
+        priceSats: amount ?? 0,
+        ...(res.feeSats === undefined ? {} : { feeSats: res.feeSats }),
+        destination: truncateDestination(paidTo ?? dest),
+        result: "sent",
+        detail: "Sent.", // never keep the preimage in the history
+      });
+    }
     const sent = amount ?? 0;
     return { detail: `Sent ${sent} sats${res.feeSats === undefined ? "" : ` (fee ${res.feeSats})`}.` };
   } catch (e) {
     if (e instanceof WalletCallError && e.uncertain) {
-      await appendHistory({
-        time: new Date().toISOString(),
-        origin: "popup",
-        amountSats: amount ?? 0,
-        priceSats: amount ?? 0,
-        destination: truncateDestination(paidTo ?? dest),
-        result: "pending",
-        detail: UNCERTAIN_PAY,
-      });
-      throw new Error(UNCERTAIN_PAY);
+      if (reservation) {
+        await markUncertain(reservation.id, e.requestId, e.transferId ?? reservation.transferId, UNCERTAIN_POPUP);
+        scheduleReconcile();
+      } else {
+        await appendHistory({
+          time: new Date().toISOString(),
+          origin: "popup",
+          amountSats: amount ?? 0,
+          priceSats: amount ?? 0,
+          destination: truncateDestination(paidTo ?? dest),
+          result: "pending",
+          detail: UNCERTAIN_POPUP,
+        });
+      }
+      throw new Error(UNCERTAIN_POPUP);
     }
+    if (reservation) await finishReservation(reservation.id, { settled: false }, e instanceof Error ? e.message : String(e));
     throw e;
   }
 }
 
 const UNCERTAIN_PAY =
   "The payment has not been confirmed yet. It may still go through, so it stays counted in your budget until it settles or fails. Do not pay this invoice again.";
+const UNCERTAIN_POPUP =
+  "The payment has not been confirmed yet. It may still go through. Do not pay this invoice again.";
 
 async function handleWebln(msg: PageMsg, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const origin = pageOrigin(sender);
@@ -373,6 +394,7 @@ async function handleWebln(msg: PageMsg, sender: chrome.runtime.MessageSender): 
     const res = await walletCall<{ preimage?: string; detail: string; feeSats?: number }>("send", {
       destination: invoice,
       maxFeeSats: feeSats,
+      transferId: reservation.transferId,
     });
     if (!res.preimage) throw new WalletCallError("The wallet paid, but did not return a preimage.", true);
     await finishReservation(reservation.id, { settled: true, feeSats: res.feeSats }, "Paid.");
@@ -381,7 +403,7 @@ async function handleWebln(msg: PageMsg, sender: chrome.runtime.MessageSender): 
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     if (e instanceof WalletCallError && e.uncertain) {
-      await markUncertain(reservation.id, e.requestId, e.transferId, detail);
+      await markUncertain(reservation.id, e.requestId, e.transferId ?? reservation.transferId, detail);
       scheduleReconcile();
       throw new Error(UNCERTAIN_PAY);
     }
@@ -528,6 +550,7 @@ function reserve(p: {
       feeSats: p.feeSats,
       invoice: p.invoice,
       state: "in_flight",
+      transferId: crypto.randomUUID(),
       time: new Date().toISOString(),
     };
     s.spend = recordSpend(spend, today, p.site, cost);
@@ -550,9 +573,11 @@ function finishReservation(
     s.reservations = s.reservations.filter((x) => x.id !== id);
     const reserved = paymentCost(r.amountSats, r.feeSats);
     const actual = outcome.settled ? paymentCost(r.amountSats, outcome.feeSats ?? r.feeSats) : 0;
-    s.spend = adjustSpend(spendForToday(s.spend, todayLocal()), r.day, siteKey(r.origin) ?? r.origin, actual - reserved);
+    if (r.budgeted !== false) {
+      s.spend = adjustSpend(spendForToday(s.spend, todayLocal()), r.day, siteKey(r.origin) ?? r.origin, actual - reserved);
+    }
     s.guard = outcome.settled ? recordSettled(s.guard, readClock(), r.page) : recordFailed(s.guard, r.page, r.hash);
-    pushHistory(s, {
+    const rec: PaymentRecord = {
       time: new Date().toISOString(),
       origin: r.origin,
       amountSats: outcome.settled ? actual : r.amountSats,
@@ -561,7 +586,32 @@ function finishReservation(
       destination: truncateDestination(r.invoice),
       result: outcome.settled ? "sent" : "failed",
       detail,
-    });
+    };
+    const pending = [...s.history].reverse().find((h) => h.result === "pending" && h.origin === r.origin && h.destination === rec.destination);
+    if (pending) Object.assign(pending, rec);
+    else pushHistory(s, rec);
+  });
+}
+
+/** Popup invoice: remember the hash and a transfer id before the wallet is asked to pay. Not counted in the page budget. */
+function reservePopup(invoice: string, hash: string, amountSats: number, feeSats: number): Promise<Reservation> {
+  return updateState((s) => {
+    const reservation: Reservation = {
+      id: crypto.randomUUID(),
+      origin: "popup",
+      day: todayLocal(),
+      hash,
+      amountSats,
+      feeSats,
+      invoice,
+      state: "in_flight",
+      transferId: crypto.randomUUID(),
+      budgeted: false,
+      time: new Date().toISOString(),
+    };
+    s.guard = recordPayment(s.guard, readClock(), { site: "popup", page: "popup", hash });
+    s.reservations = [...s.reservations, reservation];
+    return reservation;
   });
 }
 
@@ -579,7 +629,7 @@ function markUncertain(id: string, requestId: string | undefined, transferId: st
       priceSats: r.amountSats,
       destination: truncateDestination(r.invoice),
       result: "pending",
-      detail: `${detail} Not confirmed; still counted in the budget.`,
+      detail: r.budgeted === false ? detail : `${detail} Not confirmed; still counted in the budget.`,
     });
   });
 }

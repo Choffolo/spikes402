@@ -9,6 +9,7 @@ import {
   maxFeeSatsFor,
   sendRequestFailed,
   sendRequestHasPreimage,
+  sendRequestReturned,
   toSparkNetwork,
 } from "./spark-util";
 
@@ -76,7 +77,10 @@ export const sparkBackend: WalletBackend = {
       await assertPreimageMatchesInvoice(invoice, preimage);
       return { state: "settled", feeSats: feeSatsFromSendRequest(req), requestId: id };
     }
-    if (sendRequestFailed(req?.status)) return { state: "failed", requestId: id };
+    // A paid invoice can still show TRANSFER_FAILED / PREIMAGE_PROVIDING_FAILED.
+    if (opts?.transferId ? sendRequestReturned(req?.status) : sendRequestFailed(req?.status)) {
+      return { state: "failed", requestId: id };
+    }
     return { state: "pending", requestId: id };
   },
 
@@ -107,11 +111,13 @@ export const sparkBackend: WalletBackend = {
       const amount = amountSats !== undefined && amountSats > 0 ? amountSats : undefined;
       // The same fee rule the budget uses, from the amount that will be paid.
       const maxFeeSats = opts?.maxFeeSats ?? maxFeeSatsFor(amount ?? parseBolt11AmountSats(dest) ?? 10);
+      const transferId = opts?.transferId;
       let payment;
       try {
         payment = await w.payLightningInvoice({
           invoice: dest,
           maxFeeSats,
+          ...(transferId ? { transferId } : {}),
           ...(amount !== undefined ? { amountSatsToSend: amount } : {}),
         });
       } catch (e) {
@@ -119,7 +125,7 @@ export const sparkBackend: WalletBackend = {
           throw new PaymentPendingError(
             "The payment may have been paid. Do not pay this invoice again.",
             "",
-            unknownSendTransferId(e),
+            unknownSendTransferId(e) ?? transferId,
           );
         }
         throw e;
@@ -203,7 +209,8 @@ async function resumeUnknownSend(
         await assertPreimageMatchesInvoice(invoice, preimage);
         return { state: "settled", feeSats: feeSatsFromSendRequest(req), requestId: req.id };
       }
-      if (sendRequestFailed(req?.status)) return { state: "failed", requestId: req.id };
+      // Only a returned swap means the invoice was not paid.
+      if (sendRequestReturned(req?.status)) return { state: "failed", requestId: req.id };
       return { state: "pending", requestId: req.id };
     } catch (e) {
       if (isUnknownLightningSend(e)) return { state: "pending" };

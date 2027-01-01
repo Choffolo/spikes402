@@ -14,7 +14,7 @@ export type WalletBackend = {
   send(
     destination: string,
     amountSats?: number,
-    opts?: { maxFeeSats?: number },
+    opts?: { maxFeeSats?: number; transferId?: string },
   ): Promise<{ preimage?: string; detail: string; feeSats?: number }>;
   /**
    * Ask the wallet what became of a Lightning payment that did not finish in time.
@@ -50,12 +50,24 @@ export class PaymentPendingError extends WalletError {
   }
 }
 
-/** True when a Lightning send may still have paid the invoice. */
+/**
+ * True when a Lightning send may already have started and the invoice may
+ * have been paid. Clear refusals (bad invoice, fee, balance) stay failures.
+ */
 export function isUnknownLightningSend(e: unknown): boolean {
   if (!e || typeof e !== "object") return false;
-  const name = (e as { name?: string }).name;
+  const name = (e as { name?: string }).name ?? "";
   const msg = e instanceof Error ? e.message : String((e as { message?: unknown }).message ?? "");
-  return name === "SparkSendOutcomeUnknownError" || /Failed to contact SSP/i.test(msg);
+  if (name === "SparkSendOutcomeUnknownError" || name === "SparkLightningSendRefusedError") return true;
+  if (/Failed to contact SSP|Failed to execute GraphQL query/i.test(msg)) return true;
+  if (isClearSendRefusal(name, msg)) return false;
+  // The swap may already exist: anything that is not a clear refusal is unknown.
+  return true;
+}
+
+function isClearSendRefusal(name: string, msg: string): boolean {
+  if (name === "SparkValidationError" || name === "WalletError" || name === "InvoiceError") return true;
+  return /insufficient|not enough|balance|locked|expired|checksum|malformed|another Bitcoin network|fee (cap|too)|maxFeeSats/i.test(msg);
 }
 
 export function unknownSendTransferId(e: unknown): string | undefined {

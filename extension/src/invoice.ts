@@ -74,7 +74,8 @@ export function invoiceExpired(info: Bolt11Info, nowMs: number): boolean {
 /** BOLT11 data part: 7-word timestamp, tagged fields (first one of each type wins), 104-word signature. */
 function parseBolt11Fields(invoice: string): { timestampSec: number; fields: Map<number, number[]> } {
   const raw = requireBolt11(invoice);
-  const sep = raw.indexOf("1", 2);
+  // The separator is the last "1": the amount in the prefix may contain one.
+  const sep = raw.lastIndexOf("1");
   if (sep < 0 || sep + 7 >= raw.length) throw new InvoiceError("Invoice is malformed");
   const data = raw.slice(sep + 1, raw.length - 6); // drop the 6-character checksum
   const words: number[] = [];

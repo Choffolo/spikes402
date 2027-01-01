@@ -182,13 +182,13 @@ CHROME=/usr/bin/google-chrome node store/make-screenshots.mjs
 | `05-transaction-history.png` | Transaction history |
 | `06-allow-site-on-402.png` | First visit to a Lightning-only 402: allow the site |
 | `07-confirm-over-budget.png` | A 20 sat page asking before it pays |
-| `08-lightning-only-402.png` | Lightning-only 402: pay, no puzzle |
-| `one-click-flow.gif` | Short capture of that 402 flow (under 5 MB) |
+| `08-lightning-only-402.png` | Unpaid Lightning-only 402: no puzzle |
+| `one-click-flow.gif` | Short capture of the unpaid 402, the allow prompt, and the over-limit question (under 5 MB) |
 
 The 06–08 images and the GIF come from a local Lightning-only wall and the
-built extension (`STORE_CAPTURE=… node scripts/e2e-lightning-only.mjs`).
-They use Spark REGTEST and made-up local pages. A completed payment needs a
-wallet funded from the public Lightspark faucet.
+e2e extension (`STORE_CAPTURE=… node scripts/e2e-lightning-only.mjs`).
+They show the unpaid page and the prompts. They do not show a completed
+payment.
 
 ## Submission checklist (for the account owner)
 

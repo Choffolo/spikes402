@@ -1,27 +1,24 @@
-// Repeatable Lightning-only e2e: local wall (pow_enabled false) + Spark
-// REGTEST invoices + the built Chrome extension. Not run in CI: it needs
-// Chrome, a display or headless Chrome with extensions, and a funded
-// Spark REGTEST wallet (the public Lightspark faucet).
+// Repeatable Lightning-only e2e: local wall (pow_enabled false), a test
+// Lightning node, and the e2e extension build (fake wallet, not shipped).
+// Not run in CI: it needs Chrome. It does not use the public faucet.
 //
-//   cd extension && npm ci && npm run build
+//   cd extension && npm ci && npm run build:e2e
 //   npm i --no-save playwright-core
 //   node scripts/e2e-lightning-only.mjs
 //
 // Optional env:
-//   CHROME                 Chrome binary (default /usr/bin/google-chrome)
-//   SPIKES402_E2E_MNEMONIC funded payer phrase (never printed)
-//   SPIKES402_BIN          spikes402 binary (default: go run from repo root)
+//   CHROME         Chrome binary (default /usr/bin/google-chrome)
+//   SPIKES402_BIN  spikes402 binary (default: go run from repo root)
 //
-// Secrets stay in a 0700 temp dir and are deleted on exit. REGTEST only.
+// Secrets stay in a 0700 temp dir and are deleted on exit.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { SparkWallet } from "@buildonspark/spark-sdk";
 import playwright from "playwright-core";
 
 const { chromium } = playwright;
@@ -109,6 +106,17 @@ ${popupImg}
   await browser.close();
 }
 
+async function goto(tab, url) {
+  for (let i = 0; i < 4; i++) {
+    try {
+      return await tab.goto(url, { waitUntil: "domcontentloaded" });
+    } catch (e) {
+      if (!/ERR_ABORTED/.test(String(e)) || i === 3) throw e;
+      await sleep(400);
+    }
+  }
+}
+
 async function waitHTTP(url, ms = 20000) {
   const t0 = Date.now();
   while (Date.now() - t0 < ms) {
@@ -153,22 +161,6 @@ function spawnLogged(cmd, args, opts) {
   return child;
 }
 
-async function fundIfNeeded(mnemonic) {
-  const { wallet } = await SparkWallet.initialize({ mnemonicOrSeed: mnemonic, options: { network: "REGTEST" } });
-  try {
-    let bal = Number((await wallet.getBalance()).satsBalance?.available ?? 0);
-    if (bal >= 200) return { wallet, bal };
-    const addr = await wallet.getSparkAddress();
-    console.log("Payer Spark REGTEST address (fund with the public faucet if this run cannot):", addr);
-    // Best-effort: the public faucet often refuses automated browsers.
-    bal = Number((await wallet.getBalance()).satsBalance?.available ?? 0);
-    return { wallet, bal };
-  } catch (e) {
-    await wallet.cleanup();
-    throw e;
-  }
-}
-
 async function html(url) {
   const r = await fetch(url, { headers: { Accept: "text/html" } });
   return { status: r.status, headers: r.headers, body: await r.text() };
@@ -201,41 +193,10 @@ const originURL = `http://127.0.0.1:${originPort}`;
 const wallURL = `http://127.0.0.1:${wallPort}`;
 
 const children = [];
-const origin = await startOrigin(originPort);
-
-let payerMnemonic = process.env.SPIKES402_E2E_MNEMONIC ?? "";
-if (!payerMnemonic) {
-  const created = await SparkWallet.initialize({ options: { network: "REGTEST" } });
-  payerMnemonic = created.mnemonic;
-  await created.wallet.cleanup();
-}
+let origin;
+// Public BIP39 test phrase. The fake wallet does not use it to hold funds.
+const payerMnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 writeFileSync(join(work, "payer.mnemonic"), payerMnemonic, { mode: 0o600 });
-
-const operator = await SparkWallet.initialize({ options: { network: "REGTEST" } });
-const operatorMnemonic = operator.mnemonic;
-await operator.wallet.cleanup();
-
-const phoenix = spawnLogged(process.execPath, [join(root, "scripts", "spark-phoenixd.mjs")], {
-  cwd: root,
-  env: {
-    ...process.env,
-    SPARK_PHOENIXD_LISTEN: `127.0.0.1:${phoenixPort}`,
-    SPARK_PHOENIXD_PASSWORD: phoenixPass,
-    SPARK_PHOENIXD_MNEMONIC: operatorMnemonic,
-  },
-});
-children.push(phoenix);
-for (let i = 0; i < 50; i++) {
-  try {
-    const r = await fetch(`http://127.0.0.1:${phoenixPort}/getinfo`, {
-      headers: { Authorization: "Basic " + Buffer.from(":" + phoenixPass).toString("base64") },
-    });
-    if (r.ok) break;
-  } catch {
-    /* retry */
-  }
-  await sleep(200);
-}
 
 function wallConfig(listen, extra = {}) {
   return {
@@ -270,7 +231,7 @@ function wallConfig(listen, extra = {}) {
   };
 }
 
-const bin = process.env.SPIKES402_BIN;
+const bin = process.env.SPIKES402_BIN ? resolve(process.env.SPIKES402_BIN) : "";
 function startWall(cfgPath) {
   if (bin) return spawnLogged(bin, ["-config", cfgPath], { cwd: repo });
   return spawnLogged("go", ["run", "./cmd/spikes402", "-config", cfgPath], { cwd: repo });
@@ -284,11 +245,31 @@ writeFileSync(
 mkdirSync(join(work, "state-18402"), { recursive: true });
 mkdirSync(join(work, "state-paused"), { recursive: true });
 
-const wall = startWall(join(work, "wall.json"));
-const paused = startWall(join(work, "paused.json"));
-children.push(wall, paused);
-
 try {
+  origin = await startOrigin(originPort);
+  const phoenix = spawnLogged(process.execPath, [join(root, "scripts", "fake-phoenixd.mjs")], {
+    cwd: root,
+    env: {
+      ...process.env,
+      FAKE_PHOENIXD_LISTEN: `127.0.0.1:${phoenixPort}`,
+      FAKE_PHOENIXD_PASSWORD: phoenixPass,
+    },
+  });
+  children.push(phoenix);
+  for (let i = 0; i < 50; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${phoenixPort}/getinfo`, {
+        headers: { Authorization: "Basic " + Buffer.from(":" + phoenixPass).toString("base64") },
+      });
+      if (r.ok) break;
+    } catch {
+      /* retry */
+    }
+    await sleep(200);
+  }
+  const wall = startWall(join(work, "wall.json"));
+  const paused = startWall(join(work, "paused.json"));
+  children.push(wall, paused);
   await waitHTTP(wallURL + "/");
   await waitHTTP(`http://127.0.0.1:${pausedPort}/premium/cheap`);
 
@@ -330,11 +311,6 @@ try {
     pausedPage.status === 503 && !!pausedPage.headers.get("retry-after") && !/lightning:|Solve the puzzle/.test(pausedPage.body),
     "Retry-After " + pausedPage.headers.get("retry-after"),
   );
-
-  const funded = await fundIfNeeded(payerMnemonic);
-  const payerBal = funded.bal;
-  await funded.wallet.cleanup();
-  record("payer wallet has REGTEST funds", payerBal >= 50, payerBal + " sats");
 
   const userData = join(work, "chrome");
   const debugPort = 19222;
@@ -403,14 +379,13 @@ try {
   record("extension restored a REGTEST wallet", await popup.eval(`!document.getElementById("view-main").hidden`));
 
   const tab = await context.newPage();
-  await tab.goto(wallURL + "/premium/cheap", { waitUntil: "domcontentloaded" });
+  // Ask on the expensive page first. A successful cheap payment sets a
+  // same-origin session flag that stops the next page from paying for 50s.
+  await tab.goto(wallURL + "/premium/dear", { waitUntil: "domcontentloaded" });
   await sleep(1500);
   const captureDir = process.env.STORE_CAPTURE;
   if (captureDir) mkdirSync(captureDir, { recursive: true });
-  const frames = [];
   if (captureDir) {
-    const shot = await tab.screenshot({ type: "png" });
-    frames.push(shot);
     await tab.screenshot({ path: join(captureDir, "raw-402.png") });
   }
   popup.close();
@@ -421,7 +396,6 @@ try {
     if (captureDir) {
       const pagePng = await tab.screenshot({ type: "png" });
       const popupPng = await popup.png();
-      frames.push(pagePng);
       await composeShot(pagePng, popupPng, "Allow a site once", ["A site can pay only after you allow it.", "You choose its daily limit in sats.", "Lightning-only pages offer no puzzle."], join(captureDir, "06-allow-site-on-402.png"));
     }
     await popup.eval(`document.querySelector("#form-trust button[type=submit]").click()`);
@@ -433,7 +407,6 @@ try {
   const powOffered = await tab.locator("#pow-go, #pow-box").count();
   record("extension page offers no PoW", powOffered === 0);
 
-  await tab.goto(wallURL + "/premium/dear", { waitUntil: "domcontentloaded" });
   await sleep(1500);
   popup.close();
   popup = await openPopup();
@@ -447,73 +420,95 @@ try {
     if (captureDir) {
       const pagePng = await tab.screenshot({ type: "png" });
       const popupPng = await popup.png();
-      frames.push(pagePng);
       await composeShot(pagePng, popupPng, "Over your limit, it asks", ["A page above the per-page cap stops and asks.", "Pay this time, always allow this price, or decline.", "Fees count towards the limit."], join(captureDir, "07-confirm-over-budget.png"));
-      await composeShot(frames[0], null, "One click on a Lightning-only page", ["The 402 offers Lightning only: no puzzle.", "The wallet pays when the price fits your limits.", "Keys stay in this browser."], join(captureDir, "08-lightning-only-402.png"));
+      const raw402 = await tab.screenshot({ type: "png" });
+      await composeShot(raw402, null, "A Lightning-only payment page", ["The 402 offers Lightning only: no puzzle.", "This capture is the unpaid page, before any payment.", "Keys stay in this browser."], join(captureDir, "08-lightning-only-402.png"));
     }
     await popup.eval(`document.getElementById("btn-decline").click()`);
   } catch (e) {
     record("page above budget asks for confirmation", false, String(e.message ?? e));
   }
 
-  const getState = () => popup.eval(`new Promise((res) => chrome.runtime.sendMessage({ type: "getState" }, res))`);
-
-  if (payerBal >= 50) {
-    await tab.goto(wallURL + "/premium/cheap", { waitUntil: "domcontentloaded" });
-    try {
-      await tab.locator("#paid").waitFor({ timeout: 90000 });
-      record("silent pay within budget opens the page", true);
-    } catch (e) {
-      record("silent pay within budget opens the page", false, String(e.message ?? e));
+  if (captureDir) {
+    const seq = join(captureDir, "frames");
+    mkdirSync(seq, { recursive: true });
+    for (const [i, name] of ["08-lightning-only-402.png", "06-allow-site-on-402.png", "07-confirm-over-budget.png"].entries()) {
+      writeFileSync(join(seq, `f${String(i).padStart(2, "0")}.png`), readFileSync(join(captureDir, name)));
     }
-
-    const cookies = await context.cookies(wallURL);
-    const pass = cookies.find((c) => c.name.startsWith("spikes402_pass_"));
-    record("paid pass cookie is set", !!pass);
-
-    popup.close();
-    popup = await openPopup();
-    const spendBefore = await getState();
-    await tab.goto(wallURL + "/premium/cheap", { waitUntil: "domcontentloaded" });
-    await tab.locator("#paid").waitFor({ timeout: 15000 });
-    const spendAfter = await getState();
-    const histBefore = (spendBefore.history ?? []).filter((h) => h.result === "sent").length;
-    const histAfter = (spendAfter.history ?? []).filter((h) => h.result === "sent").length;
-    record("signed paid pass reloads without a second payment", histAfter === histBefore, `sent ${histBefore} -> ${histAfter}`);
-
-    await tab.goto(wallURL + "/premium/dear", { waitUntil: "domcontentloaded" });
-    await sleep(1000);
-    popup.close();
-    popup = await openPopup();
-    try {
-      await popup.eval(`document.getElementById("btn-accept-once").click()`);
-      await tab.locator("#paid").waitFor({ timeout: 90000 });
-      record("confirmed payment opens the expensive page", true);
-    } catch (e) {
-      record("confirmed payment opens the expensive page", false, String(e.message ?? e));
-    }
-  } else {
-    record("silent pay within budget opens the page", false, "wallet unfunded");
-    record("confirmed payment opens the expensive page", false, "wallet unfunded");
+    spawnSync("ffmpeg", ["-y", "-framerate", "1/4", "-i", join(seq, "f%02d.png"), "-vf", "scale=1280:800:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", "-loop", "0", join(captureDir, "one-click-flow.gif")], { stdio: "ignore" });
   }
+  const readWallet = () =>
+    popup.eval(`new Promise((res) => chrome.storage.local.get("spikes402", (r) => res(r.spikes402 || {})))`);
+  const sentCount = (s) => (s.history ?? []).filter((h) => h.result === "sent").length;
+
+  if (!process.env.STORE_PROMPTS_ONLY) {
+  await tab.goto(wallURL + "/premium/cheap", { waitUntil: "domcontentloaded" });
+  try {
+    await tab.locator("#paid").waitFor({ timeout: 30000 });
+    record("silent pay within budget opens the page", true);
+  } catch (e) {
+    record("silent pay within budget opens the page", false, String(e.message ?? e));
+  }
+
+  const cookies = await context.cookies(wallURL);
+  const pass = cookies.find((c) => c.name.startsWith("spikes402_pass_"));
+  record("paid pass cookie is set", !!pass);
 
   popup.close();
   popup = await openPopup();
-  const stateBefore503 = await getState();
-  const sentBefore = (stateBefore503.history ?? []).filter((h) => h.result === "sent").length;
-  await tab.goto(`http://127.0.0.1:${pausedPort}/premium/cheap`, { waitUntil: "domcontentloaded" });
+  const afterPay = await readWallet();
+  const spendAfterPay = afterPay.spend?.globalSats ?? -1;
+  const sentAfterPay = sentCount(afterPay);
+  record("silent pay is counted once in the budget", sentAfterPay === 1 && spendAfterPay > 0, `sent ${sentAfterPay}, spend ${spendAfterPay}`);
+  await tab.goto(wallURL + "/premium/cheap", { waitUntil: "domcontentloaded" });
+  await tab.locator("#paid").waitFor({ timeout: 15000 });
+  const afterReload = await readWallet();
+  record(
+    "signed paid pass reloads without a second payment",
+    sentCount(afterReload) === sentAfterPay && (afterReload.spend?.globalSats ?? -1) === spendAfterPay,
+    `sent ${sentAfterPay} -> ${sentCount(afterReload)}`,
+  );
+
+  // The wall page will not auto-pay again for 50s after a successful redeem on this origin.
+  await tab.evaluate("sessionStorage.removeItem('spikes402-redeemed')").catch(() => undefined);
+  await goto(tab, wallURL + "/premium/dear");
+  await sleep(1000);
+  popup.close();
+  popup = await openPopup();
+  try {
+    for (let i = 0; i < 40; i++) {
+      if (await popup.eval(`!document.getElementById("pending-box").hidden`)) break;
+      await sleep(250);
+    }
+    await popup.eval(`document.getElementById("btn-accept-once").click()`);
+    await tab.locator("#paid").waitFor({ timeout: 30000 });
+    record("confirmed payment opens the expensive page", true);
+  } catch (e) {
+    record("confirmed payment opens the expensive page", false, String(e.message ?? e));
+  }
+  const afterDear = await readWallet();
+  record("confirmed payment is a second distinct payment", sentCount(afterDear) === sentAfterPay + 1, `sent ${sentCount(afterDear)}`);
+
+  popup.close();
+  popup = await openPopup();
+  const stateBefore503 = await readWallet();
+  const sentBefore = sentCount(stateBefore503);
+  const spendBefore503 = stateBefore503.spend?.globalSats ?? -1;
+  // Pass cookies are host-only, not port-specific. Drop them so the paused wall is asked again.
+  await context.clearCookies();
+  const pausedNav = await goto(tab, `http://127.0.0.1:${pausedPort}/premium/cheap`);
   await sleep(4000);
   const body503 = await tab.content();
-  const stateAfter503 = await getState();
-  const sentAfter = (stateAfter503.history ?? []).filter((h) => h.result === "sent").length;
-  record("503 page is not paid and does not retry-pay", /retry|unavailable/i.test(body503) && sentAfter === sentBefore);
-  record("503 does not consume budget", (stateAfter503.info?.balanceSats ?? 0) === (stateBefore503.info?.balanceSats ?? -1));
-
-  if (captureDir && frames.length) {
-    const seq = join(captureDir, "frames");
-    mkdirSync(seq, { recursive: true });
-    frames.forEach((buf, i) => writeFileSync(join(seq, `f${String(i).padStart(2, "0")}.png`), buf));
-    spawnSync("ffmpeg", ["-y", "-framerate", "1/4", "-i", join(seq, "f%02d.png"), "-vf", "scale=1280:800:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", "-loop", "0", join(captureDir, "one-click-flow.gif")], { stdio: "ignore" });
+  const stateAfter503 = await readWallet();
+  record(
+    "503 page is not paid and does not retry-pay",
+    pausedNav?.status() === 503 && /temporarily unavailable/i.test(body503) && sentCount(stateAfter503) === sentBefore,
+    `status ${pausedNav?.status()}`,
+  );
+  record(
+    "503 does not consume budget",
+    (stateAfter503.spend?.globalSats ?? -2) === spendBefore503 && sentCount(stateAfter503) === sentBefore,
+  );
   }
 
   popup.close();
@@ -526,7 +521,7 @@ try {
       /* gone */
     }
   }
-  origin.close();
+  origin?.close();
   try {
     rmSync(work, { recursive: true, force: true });
   } catch {

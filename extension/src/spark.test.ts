@@ -76,8 +76,35 @@ describe("spark backend send", () => {
   it("treats the 0.16 'Failed to contact SSP' error as pending, not as a plain failure", async () => {
     wallet.payLightningInvoice.mockRejectedValue(new Error("Failed to contact SSP"));
     const { sparkBackend } = await import("./spark");
-    const err = await sparkBackend.send(invoice, undefined, { maxFeeSats: 25 }).catch((e: unknown) => e);
+    const err = await sparkBackend.send(invoice, undefined, { maxFeeSats: 25, transferId: "ours" }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PaymentPendingError);
+    expect((err as PaymentPendingError).transferId).toBe("ours");
+    expect(wallet.payLightningInvoice.mock.calls[0][0].transferId).toBe("ours");
+  });
+
+  it("treats a GraphQL error after the send started as pending", async () => {
+    wallet.payLightningInvoice.mockRejectedValue(Object.assign(new Error("Failed to execute GraphQL query"), { name: "SparkRequestError" }));
+    const { sparkBackend } = await import("./spark");
+    const err = await sparkBackend.send(invoice, undefined, { maxFeeSats: 25, transferId: "ours" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PaymentPendingError);
+    expect((err as PaymentPendingError).transferId).toBe("ours");
+  });
+
+  it("treats SparkLightningSendRefusedError as pending and keeps the transfer id", async () => {
+    wallet.payLightningInvoice.mockRejectedValue(
+      Object.assign(new Error("refused"), { name: "SparkLightningSendRefusedError", transferId: "swap-r" }),
+    );
+    const { sparkBackend } = await import("./spark");
+    const err = await sparkBackend.send(invoice, undefined, { maxFeeSats: 25, transferId: "ours" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PaymentPendingError);
+    expect((err as PaymentPendingError).transferId).toBe("swap-r");
+  });
+
+  it("a clear refusal before the swap stays a plain failure", async () => {
+    wallet.payLightningInvoice.mockRejectedValue(Object.assign(new Error("Insufficient balance"), { name: "SparkValidationError" }));
+    const { sparkBackend } = await import("./spark");
+    const err = await sparkBackend.send(invoice, undefined, { maxFeeSats: 25, transferId: "ours" }).catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(PaymentPendingError);
   });
 });
 
@@ -105,6 +132,8 @@ describe("spark backend lookupSend", () => {
     const { sparkBackend } = await import("./spark");
     expect(await sparkBackend.lookupSend("req-1", invoice)).toEqual({ state: "pending", requestId: "req-1" });
     wallet.getLightningSendRequest.mockResolvedValue({ status: "TRANSFER_FAILED" });
+    expect(await sparkBackend.lookupSend("req-1", invoice)).toEqual({ state: "pending", requestId: "req-1" });
+    wallet.getLightningSendRequest.mockResolvedValue({ status: "LIGHTNING_PAYMENT_FAILED" });
     expect(await sparkBackend.lookupSend("req-1", invoice)).toEqual({ state: "failed", requestId: "req-1" });
   });
 
@@ -117,6 +146,22 @@ describe("spark backend lookupSend", () => {
     });
     expect(wallet.resumeLightningSend).toHaveBeenCalledWith({ invoice, transferId: "swap-1", maxFeeSats: 25 });
     expect(wallet.payLightningInvoice).not.toHaveBeenCalled();
+  });
+
+  it("does not treat TRANSFER_FAILED as unpaid when resuming an unknown send", async () => {
+    wallet.resumeLightningSend.mockResolvedValue({ id: "req-9", status: "TRANSFER_FAILED" });
+    wallet.getLightningSendRequest.mockResolvedValue({ status: "TRANSFER_FAILED" });
+    const { sparkBackend } = await import("./spark");
+    expect(await sparkBackend.lookupSend("", invoice, { transferId: "swap-1", maxFeeSats: 25 })).toEqual({
+      state: "pending",
+      requestId: "req-9",
+    });
+  });
+
+  it("treats USER_SWAP_RETURNED as failed when resuming", async () => {
+    wallet.resumeLightningSend.mockResolvedValue({ id: "req-9", status: "USER_SWAP_RETURNED" });
+    const { sparkBackend } = await import("./spark");
+    expect(await sparkBackend.lookupSend("", invoice, { transferId: "swap-1" })).toEqual({ state: "failed", requestId: "req-9" });
   });
 
   it("asks resolveSendOutcome when resume is missing, and treats notSent as failed", async () => {

@@ -88,6 +88,13 @@ describe("parseBolt11PaymentHash and preimage check", () => {
     expect(parseBolt11AmountSats(SPEC_2500U)).toBe(250_000);
   });
 
+  it("reads the payment hash when the amount in the prefix contains a 1", () => {
+    const hash = new Uint8Array(32).fill(9);
+    const invoice = buildInvoiceForTest({ amount: "210n", hash });
+    expect(parseBolt11Info(invoice).paymentHash).toBe("09".repeat(32));
+    expect(parseBolt11AmountSats(invoice)).toBe(21);
+  });
+
   it("accepts a preimage that hashes to the invoice payment hash, and refuses a wrong one", async () => {
     const preimage = "aa".repeat(32);
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", hexToBytes(preimage)));

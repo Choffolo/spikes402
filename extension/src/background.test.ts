@@ -197,10 +197,43 @@ describe("a payment that does not finish in time", () => {
   });
 
   it("a popup send with an unknown outcome warns not to pay again", async () => {
-    walletSend = async () => ({ error: "Failed to contact SSP", uncertain: true, transferId: "swap-2" });
-    const r = await call({ type: "send", destination: small() }, ext);
+    walletSend = async () => ({ error: "Failed to contact SSP", uncertain: true });
+    const invoice = small();
+    const r = await call({ type: "send", destination: invoice }, ext);
     expect(r.error).toMatch(/Do not pay this invoice again/);
+    expect(r.error).not.toMatch(/budget/);
     expect(state().history?.at(-1)).toMatchObject({ result: "pending", origin: "popup" });
+    expect(state().reservations?.[0]?.transferId).toBeTruthy();
+    expect(sends[0]?.transferId).toBe(state().reservations?.[0]?.transferId);
+    const again = await call({ type: "send", destination: invoice }, ext);
+    expect(again.error).toMatch(/already paid|being paid/);
+    walletLookup = async () => ({ state: "settled", feeSats: 0 });
+    await call({ type: "getState" }, ext);
+    await vi.waitFor(() => expect(state().reservations).toHaveLength(0));
+    expect(state().history?.at(-1)?.result).toBe("sent");
+  });
+
+  it("stores a transfer id on the reservation before the wallet is asked to pay", async () => {
+    let release: (v: Reply) => void = () => undefined;
+    walletSend = () => new Promise((resolve) => (release = resolve));
+    const p = pay("https://evil.example", small());
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    expect(state().reservations?.[0]?.transferId).toBe(sends[0].transferId);
+    release(OK());
+    expect((await p).error).toBeUndefined();
+  });
+
+  it("a GraphQL error after the send keeps the reservation", async () => {
+    walletSend = async (msg) => ({
+      error: "Failed to execute GraphQL query",
+      uncertain: true,
+      transferId: msg.transferId,
+    });
+    const r = await pay("https://evil.example", small());
+    expect(r.error).toMatch(/Do not pay this invoice again/);
+    expect(state().spend?.globalSats).toBe(10);
+    expect(state().reservations?.[0]?.state).toBe("uncertain");
+    expect(state().reservations?.[0]?.transferId).toBe(sends[0].transferId);
   });
 
   it("a clear wallet failure releases the reservation at once", async () => {

@@ -91,9 +91,14 @@ What the wallet stores, who it talks to, and how to delete it:
   wallet again (on unlock, when the popup opens, and every 30 seconds
   while the worker is awake) until it settles or fails. The same holds
   when the Spark SDK cannot tell whether the invoice was paid
-  (`SparkSendOutcomeUnknownError`, or "Failed to contact SSP" on SDK
-  0.16): the reservation and the swap id are kept, and the payment is
-  looked up later without sending again. A payment that could not be
+  (`SparkSendOutcomeUnknownError`, `SparkLightningSendRefusedError`,
+  "Failed to contact SSP", or a GraphQL error after the send started).
+  Before paying, the extension chooses a transfer id and stores it on
+  the reservation, so SDK 0.16 can look the payment up later without
+  sending again. Only a returned swap (`USER_SWAP_RETURNED`, or
+  `resolveSendOutcome` saying `notSent`) releases the amount.
+  `PREIMAGE_PROVIDING_FAILED` and `TRANSFER_FAILED` can follow a paid
+  invoice, so they stay unconfirmed. A payment that could not be
   looked up (for example the browser was closed mid-send) stays counted
   until the end of that day. A slow invoice does not hold up other
   payments.
@@ -308,13 +313,13 @@ npm test
 ```
 
 A Lightning-only end-to-end check (local wall with `pow_enabled: false`,
-Spark REGTEST invoices, built extension in Chrome) lives in
-`scripts/e2e-lightning-only.mjs`. It is not run in CI: it needs Chrome,
-and a Spark REGTEST wallet funded from the public Lightspark faucet
-(`SPIKES402_E2E_MNEMONIC`, never committed). Build first, then:
+a local test Lightning node, and a test-only fake wallet) lives in
+`scripts/e2e-lightning-only.mjs`. It is not run in CI: it needs Chrome.
+It does not use the public faucet, and the fake wallet is not in the
+shipped build (`npm run build`). Build the e2e extension first, then:
 
 ```sh
-npm run build
+npm run build:e2e
 npm i --no-save playwright-core
 SPIKES402_BIN=../bin/spikes402 node scripts/e2e-lightning-only.mjs
 ```
