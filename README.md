@@ -1,13 +1,27 @@
 # <img src="assets/logo.svg" alt="Spikes402" width="40" height="40"> Spikes402 — Pay or PoW
 
-**Spikes402** is a small reverse proxy you put in front of a website. On the
-paths you choose, AI bots and crawlers must either **pay** a few sats over
-the Bitcoin Lightning Network ([L402](https://github.com/lightninglabs/L402))
-or **do some work** (a proof-of-work puzzle, like Bitcoin mining in
-miniature). Everything else passes through untouched.
+**Spikes402** is a reverse proxy that makes bots and AI scrapers pay a few sats over Lightning or do a proof-of-work on the paths you choose. It is non-custodial: payments go to your own node. A [Lightning-only mode](#lightning-only-mode) is available.
 
-> **Status: experimental.** This is a first prototype. Do not use it with
-> real money on mainnet before an independent review.
+**Try it:** [https://spikes402.dev](https://spikes402.dev) and the protected [premium page](https://spikes402.dev/premium/). The demo takes real sats, a few satoshis. To try without paying, solve the proof-of-work.
+
+![Local demo: a request gets HTTP 402, then the bot pays or solves proof-of-work, then receives the content](docs/assets/hero.gif)
+
+Local run of the example bot against a development proxy with the fake Lightning backend (no real money).
+
+**30-second local try:** [Quick start (fake Lightning, no real money)](#quick-start-fake-lightning-no-real-money). To put the proxy in front of a site, see the [five-minute Docker quickstart](docs/quickstart.md) (proof-of-work only, no Lightning node).
+
+Created by [Andrea Rota (Choffolo)](https://github.com/Choffolo).
+
+## Status and limits
+
+> **Experimental.** This is a first prototype. Do not use it with real money on mainnet before an independent review.
+
+- Not independently audited.
+- Real Lightning backend: [phoenixd](#using-a-real-lightning-node-phoenixd) only. No LND yet.
+- Single instance. Spent tokens are not shared across proxies.
+- Tokens are not macaroons. The L402 header layout is used, but the token is a simpler HMAC-signed string. Clients that treat it as opaque work; clients that decode macaroons, such as Lightning Labs' tools, will not understand it yet. See [Security notes](#security-notes).
+- The browser wallet is an early prototype, published on the [Chrome Web Store](https://chromewebstore.google.com/detail/spikes402-wallet/koilcofkocjdgfneheaalchdfompfijf) as version 0.1.6.
+- The public demo takes real Lightning payments of a few satoshis. Proof-of-work is there if you want to try without paying.
 
 - One request = one payment. Short access only, chosen by the site operator
   (0-60 second pass, default 10 seconds); never accounts or subscriptions.
@@ -26,7 +40,35 @@ miniature). Everything else passes through untouched.
   (see [Lightning-only mode](#lightning-only-mode)). Default installs stay
   pay-or-PoW.
 
-**Protect a site in about five minutes:** the [Docker quickstart](docs/quickstart.md) (proof-of-work only, no Lightning node). The [local Go quick start](#quick-start-fake-lightning-no-real-money) is further down.
+## Contents
+
+- [Status and limits](#status-and-limits)
+- [How it works](#how-it-works)
+- [Quick start (fake Lightning, no real money)](#quick-start-fake-lightning-no-real-money)
+- [Configuration](#configuration)
+- [Lightning-only mode](#lightning-only-mode)
+- [Dynamic pricing (optional, off by default)](#dynamic-pricing-optional-off-by-default)
+- [Proof-of-work pricing](#proof-of-work-pricing)
+- [Login protection](#login-protection)
+- [SSH gating](#ssh-gating)
+- [The 402 page (for people)](#the-402-page-for-people)
+- [Bot identification](#bot-identification)
+- [Protecting your Lightning node](#protecting-your-lightning-node)
+- [Pause (slow mode)](#pause-slow-mode)
+- [Admin dashboard](#admin-dashboard)
+- [MCP routes (Streamable HTTP)](#mcp-routes-streamable-http)
+- [AI admin (MCP)](#ai-admin-mcp)
+- [Withdrawals (optional, off by default)](#withdrawals-optional-off-by-default)
+- [Using a real Lightning node: phoenixd](#using-a-real-lightning-node-phoenixd)
+- [For bot authors](#for-bot-authors)
+- [Security notes](#security-notes)
+- [Known limits / not done yet](#known-limits--not-done-yet)
+- [Development](#development)
+- [Browser wallet extension (prototype)](#browser-wallet-extension-prototype)
+- [Inspirations and thank you](#inspirations-and-thank-you)
+- [Donations](#donations)
+- [Acknowledgements](#acknowledgements)
+- [License](#license)
 
 ## How it works
 
