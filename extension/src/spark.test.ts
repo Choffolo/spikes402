@@ -53,12 +53,26 @@ describe("spark backend send", () => {
     expect((err as PaymentPendingError).requestId).toBe("req-1");
   });
 
-  it("a payment the SSP reports as failed is a plain failure", async () => {
+  it("a failed-looking SSP status stays pending, because the payment can still settle", async () => {
+    vi.useFakeTimers();
     wallet.getLightningSendRequest.mockResolvedValue({ status: "LIGHTNING_PAYMENT_FAILED" });
     const { sparkBackend } = await import("./spark");
-    const err = await sparkBackend.send(invoice, undefined, { maxFeeSats: 25 }).catch((e: unknown) => e);
-    expect(err).not.toBeInstanceOf(PaymentPendingError);
-    expect((err as Error).message).toMatch(/failed/);
+    const p = sparkBackend.send(invoice, undefined, { maxFeeSats: 25, transferId: "ours" }).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(61_000);
+    const err = await p;
+    expect(err).toBeInstanceOf(PaymentPendingError);
+    expect((err as PaymentPendingError).requestId).toBe("req-1");
+  });
+
+  it("PREIMAGE_PROVIDING_FAILED and TRANSFER_FAILED stay pending", async () => {
+    vi.useFakeTimers();
+    for (const status of ["PREIMAGE_PROVIDING_FAILED", "TRANSFER_FAILED"]) {
+      wallet.getLightningSendRequest.mockResolvedValue({ status });
+      const { sparkBackend } = await import("./spark");
+      const p = sparkBackend.send(invoice, undefined, { maxFeeSats: 25, transferId: "ours" }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(await p).toBeInstanceOf(PaymentPendingError);
+    }
   });
 
   it("treats SparkSendOutcomeUnknownError as pending and keeps the transfer id", async () => {
@@ -134,7 +148,9 @@ describe("spark backend lookupSend", () => {
     wallet.getLightningSendRequest.mockResolvedValue({ status: "TRANSFER_FAILED" });
     expect(await sparkBackend.lookupSend("req-1", invoice)).toEqual({ state: "pending", requestId: "req-1" });
     wallet.getLightningSendRequest.mockResolvedValue({ status: "LIGHTNING_PAYMENT_FAILED" });
-    expect(await sparkBackend.lookupSend("req-1", invoice)).toEqual({ state: "failed", requestId: "req-1" });
+    expect(await sparkBackend.lookupSend("req-1", invoice)).toEqual({ state: "pending", requestId: "req-1" });
+    wallet.resolveSendOutcome.mockResolvedValue({ kind: "notSent" });
+    expect(await sparkBackend.lookupSend("req-1", invoice, { transferId: "swap-1" })).toEqual({ state: "failed", requestId: "req-1" });
   });
 
   it("resumes an unknown send by transfer id without paying again", async () => {
@@ -158,9 +174,12 @@ describe("spark backend lookupSend", () => {
     });
   });
 
-  it("treats USER_SWAP_RETURNED as failed when resuming", async () => {
+  it("does not release a resumed send until resolveSendOutcome says notSent", async () => {
     wallet.resumeLightningSend.mockResolvedValue({ id: "req-9", status: "USER_SWAP_RETURNED" });
+    wallet.resolveSendOutcome.mockResolvedValue({ kind: "unknown" });
     const { sparkBackend } = await import("./spark");
+    expect(await sparkBackend.lookupSend("", invoice, { transferId: "swap-1" })).toEqual({ state: "pending", requestId: "req-9" });
+    wallet.resolveSendOutcome.mockResolvedValue({ kind: "notSent" });
     expect(await sparkBackend.lookupSend("", invoice, { transferId: "swap-1" })).toEqual({ state: "failed", requestId: "req-9" });
   });
 

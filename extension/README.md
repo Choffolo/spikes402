@@ -94,9 +94,10 @@ What the wallet stores, who it talks to, and how to delete it:
   (`SparkSendOutcomeUnknownError`, `SparkLightningSendRefusedError`,
   "Failed to contact SSP", or a GraphQL error after the send started).
   Before paying, the extension chooses a transfer id and stores it on
-  the reservation, so SDK 0.16 can look the payment up later without
-  sending again. Only a returned swap (`USER_SWAP_RETURNED`, or
-  `resolveSendOutcome` saying `notSent`) releases the amount.
+  the reservation, so the payment can be looked up later without
+  sending again. On Spark SDK 0.17.1 that lookup uses
+  `resumeLightningSend` and `resolveSendOutcome`. Only
+  `resolveSendOutcome` saying `notSent` releases the amount.
   `PREIMAGE_PROVIDING_FAILED` and `TRANSFER_FAILED` can follow a paid
   invoice, so they stay unconfirmed. A payment that could not be
   looked up (for example the browser was closed mid-send) stays counted

@@ -7,9 +7,7 @@ import {
   lightningHint,
   looksLikeSparkAddress,
   maxFeeSatsFor,
-  sendRequestFailed,
   sendRequestHasPreimage,
-  sendRequestReturned,
   toSparkNetwork,
 } from "./spark-util";
 
@@ -77,9 +75,10 @@ export const sparkBackend: WalletBackend = {
       await assertPreimageMatchesInvoice(invoice, preimage);
       return { state: "settled", feeSats: feeSatsFromSendRequest(req), requestId: id };
     }
-    // A paid invoice can still show TRANSFER_FAILED / PREIMAGE_PROVIDING_FAILED.
-    if (opts?.transferId ? sendRequestReturned(req?.status) : sendRequestFailed(req?.status)) {
-      return { state: "failed", requestId: id };
+    // Status alone never releases the payment. Only resolveSendOutcome notSent does.
+    if (opts?.transferId) {
+      const outcome = await sendOutcome(w, opts.transferId);
+      if (outcome === "failed") return { state: "failed", requestId: id };
     }
     return { state: "pending", requestId: id };
   },
@@ -171,9 +170,8 @@ async function waitForPreimage(
     const req = await w.getLightningSendRequest(id);
     const preimage = sendRequestHasPreimage(req);
     if (preimage) return { preimage, feeSats: feeSatsFromSendRequest(req) };
-    if (sendRequestFailed(req?.status)) {
-      throw new WalletError(`Lightning payment failed (${req?.status ?? "unknown"}).`);
-    }
+    // PREIMAGE_PROVIDING_FAILED and TRANSFER_FAILED can follow a paid invoice.
+    // A failed-looking status can also settle later, so keep waiting for the preimage.
     await new Promise((r) => setTimeout(r, i < FAST_POLL_ATTEMPTS ? FAST_POLL_MS : SLOW_POLL_MS));
   }
   throw new PaymentPendingError("Timed out waiting for the Lightning payment preimage.", id);
@@ -209,18 +207,23 @@ async function resumeUnknownSend(
         await assertPreimageMatchesInvoice(invoice, preimage);
         return { state: "settled", feeSats: feeSatsFromSendRequest(req), requestId: req.id };
       }
-      // Only a returned swap means the invoice was not paid.
-      if (sendRequestReturned(req?.status)) return { state: "failed", requestId: req.id };
+      const outcome = await sendOutcome(w, transferId);
+      if (outcome === "failed") return { state: "failed", requestId: req.id };
       return { state: "pending", requestId: req.id };
     } catch (e) {
       if (isUnknownLightningSend(e)) return { state: "pending" };
-      // Fall through: resolveSendOutcome can still say the swap came back.
+      // Fall through: resolveSendOutcome is the only answer that can release it.
     }
   }
-  if (typeof wallet.resolveSendOutcome === "function") {
-    const outcome = await wallet.resolveSendOutcome(transferId);
-    if (outcome.kind === "notSent") return { state: "failed" };
-    if (outcome.kind === "committed") return { state: "settled" };
-  }
+  const outcome = await sendOutcome(w, transferId);
+  if (outcome === "failed") return { state: "failed" };
   return { state: "pending" };
+}
+
+/** notSent is the only result that means the invoice was not paid. */
+async function sendOutcome(w: SparkWallet, transferId: string): Promise<"failed" | "pending"> {
+  const wallet = w as ResumeWallet;
+  if (typeof wallet.resolveSendOutcome !== "function") return "pending";
+  const outcome = await wallet.resolveSendOutcome(transferId);
+  return outcome?.kind === "notSent" ? "failed" : "pending";
 }
