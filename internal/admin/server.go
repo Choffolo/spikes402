@@ -99,6 +99,9 @@ func New(o Options) *Server {
 		s.wd = newWithdrawals(o.Config.Withdraw.Destination, o.Config.Withdraw.Password, o.IntentStore)
 		s.loadIntent()
 	}
+	if o.Gate != nil && o.Config.ProtectionFloor.On() {
+		o.Gate.SetFloorOn(true)
+	}
 	s.initBaseline()
 	return s
 }
@@ -311,14 +314,19 @@ type statusOut struct {
 	NodeError      string              `json:"node_error,omitempty"`
 	Settings       config.Public       `json:"settings"`
 	PendingChanges int                 `json:"pending_proposals"`
+	FloorOn        bool                `json:"protection_floor,omitempty"`
+	FloorClamps    uint64              `json:"floor_clamps,omitempty"`
+	LastFloorClamp []string            `json:"last_floor_clamp,omitempty"`
 }
 
 func (s *Server) status(_ http.ResponseWriter, _ *http.Request, role Role) (any, error) {
 	info, nodeErr := s.nodeStatus()
+	on, clamps, last := s.gate.FloorStatus()
 	return statusOut{
 		Role: role, UptimeSeconds: int64(s.now().Sub(s.started).Seconds()),
 		Counts: s.mon.Counts(), Gate: s.gate.Status(), Node: info, NodeError: nodeErr,
 		Settings: s.config().Public(), PendingChanges: s.proposals.pending(s.now()),
+		FloorOn: on, FloorClamps: clamps, LastFloorClamp: last,
 	}, nil
 }
 
@@ -384,9 +392,11 @@ func (s *Server) apply(ch config.Changes, by Role) (config.Public, error) {
 	if err != nil {
 		return config.Public{}, err
 	}
+	n.ProtectionFloor = s.cfg.ProtectionFloor
+	why := n.ClampToFloor(s.gate.Settings().Paused || s.cfg.Paused)
 	if by == RoleAI {
-		if why := config.WeakensProtection(s.cfg, n); len(why) > 0 {
-			return config.Public{}, fail(http.StatusForbidden, "this would reduce protection (%s); propose it for the human admin to approve", strings.Join(why, "; "))
+		if weaken := config.WeakensProtection(s.cfg, n); len(weaken) > 0 {
+			return config.Public{}, fail(http.StatusForbidden, "this would reduce protection (%s); propose it for the human admin to approve", strings.Join(weaken, "; "))
 		}
 		if s.baselineErr != nil {
 			return config.Public{}, fail(http.StatusForbidden, "confirmed settings could not be read; propose this for the human admin to approve")
@@ -395,8 +405,8 @@ func (s *Server) apply(ch config.Changes, by Role) (config.Public, error) {
 		if base == nil {
 			base = s.cfg
 		}
-		if why := config.NeedsConfirmation(base, n); len(why) > 0 {
-			return config.Public{}, fail(http.StatusForbidden, "this needs a human to confirm it (%s); propose it for the human admin to approve", strings.Join(why, "; "))
+		if need := config.NeedsConfirmation(base, n); len(need) > 0 {
+			return config.Public{}, fail(http.StatusForbidden, "this needs a human to confirm it (%s); propose it for the human admin to approve", strings.Join(need, "; "))
 		}
 	}
 	path := s.cfg.OverridesFile()
@@ -414,13 +424,21 @@ func (s *Server) apply(ch config.Changes, by Role) (config.Public, error) {
 		log.Printf("admin: settings saved to %s but not applied: %v", path, err)
 		return config.Public{}, fail(http.StatusInternalServerError, "settings were saved but could not be applied: %v", err)
 	}
+	if len(why) > 0 {
+		for _, w := range why {
+			log.Printf("WARNING: protection_floor clamped %s change: %s", by, w)
+		}
+		s.gate.NoteFloorClamp(why)
+	}
 	s.cfg = n
 	if by == RoleAdmin {
 		s.rememberConfirmed(n)
 	}
 	b, _ := json.Marshal(ch)
 	log.Printf("admin: settings changed by %s: %s (saved to %s)", by, b, path)
-	return n.Public(), nil
+	pub := n.Public()
+	pub.LastFloorClamp = why
+	return pub, nil
 }
 
 // dashboardSearchEngines are the free-pass checkboxes. JSON null for one

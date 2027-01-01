@@ -178,8 +178,10 @@ func TestPullTLSPinAndWrongCert(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"group_id":"shop-a","instance_id":"web-1"}`))
 	})
+	var floorHdr string
 	mux.HandleFunc("POST /v1/config", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&pullBody)
+		floorHdr = r.Header.Get("X-Spikes402-Floor")
 		sc := signed(t, priv, 1, time.Now().Add(time.Hour), nil)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(sc)
@@ -213,6 +215,7 @@ func TestPullTLSPinAndWrongCert(t *testing.T) {
 	if err := c.Register(); err != nil {
 		t.Fatalf("register: %v", err)
 	}
+	c.FloorHeader = "min_price_sats=5;slow_mode=keep"
 	d, err := c.Pull(0, "")
 	if err != nil || d.Config.Version != 1 {
 		t.Fatalf("pull good: %+v %v", d, err)
@@ -230,6 +233,9 @@ func TestPullTLSPinAndWrongCert(t *testing.T) {
 				t.Fatalf("%s sent unknown field %q", name, k)
 			}
 		}
+	}
+	if floorHdr != "min_price_sats=5;slow_mode=keep" {
+		t.Fatalf("floor header %q", floorHdr)
 	}
 
 	cfg.URL = bad.URL

@@ -197,6 +197,7 @@ func main() {
 		PoW:       cfg.PoW,
 
 		PausedPoWDifficulty: cfg.PausedPoWDifficulty,
+		Autopilot:           cfg.Autopilot,
 		ChallengeTTL:        cfg.ChallengeTTL(),
 		PassTTL:             cfg.PassTTL(),
 		SecretKey:           secret,
@@ -238,9 +239,36 @@ func main() {
 		PowDisabled: !cfg.PoWOn(),
 	})
 	mux.Handle("/", g)
+	if cfg.ProtectionFloor.On() {
+		g.SetFloorOn(true)
+		live, why := config.ClampLive(cfg.ProtectionFloor, cfg.ProtectCaseSensitive, cfg.Paused, g.Settings())
+		if len(why) > 0 {
+			for _, w := range why {
+				log.Printf("WARNING: protection_floor clamped startup settings: %s", w)
+			}
+			g.NoteFloorClamp(why)
+		}
+		if err := g.UpdateSettings(live); err != nil {
+			log.Fatal(err)
+		}
+		if live := g.LiveSSHGate(); live != nil {
+			if err := setLiveSSHGateWith(g, live, cfg); err != nil {
+				log.Fatalf("protection floor: ssh_gate: %v", err)
+			}
+			got := g.LiveSSHGate()
+			min := cfg.ProtectionFloor.MinPriceSats
+			if min > 0 && (got == nil || got.Price == nil || got.Price.BaseSats < min) {
+				log.Fatalf("protection floor: ssh_gate.price is below min_price_sats %d", min)
+			}
+		}
+		log.Printf("protection floor on")
+	}
 	if droverClient != nil {
 		droverClient.Allow = func(sc drover.SignedConfig) error {
 			return cfg.CheckDroverSettings(sc.Settings)
+		}
+		if h := cfg.ProtectionFloor.Header(); h != "" {
+			droverClient.FloorHeader = h
 		}
 		startDroverLoop(droverClient, g, cfg)
 	}

@@ -39,11 +39,13 @@ type Options struct {
 	// DefaultPausedPoWDifficulty. It is capped at the algorithm's maximum.
 	// Settings.PausedPoWDifficulty changes it while the gate runs.
 	PausedPoWDifficulty int
-	ChallengeTTL        time.Duration // how long a 402 challenge stays valid
-	PassTTL             time.Duration // how long a post-unlock pass lasts; 0 means no pass; cap MaxPassTTL
-	SecretKey           []byte        // signs tokens; keep it secret
-	Lightning           lightning.Backend
-	Next                http.Handler // where paid/free requests go (the origin)
+	// Autopilot is what the wall does on its own if the Drover link is lost.
+	Autopilot    Autopilot
+	ChallengeTTL time.Duration // how long a 402 challenge stays valid
+	PassTTL      time.Duration // how long a post-unlock pass lasts; 0 means no pass; cap MaxPassTTL
+	SecretKey    []byte        // signs tokens; keep it secret
+	Lightning    lightning.Backend
+	Next         http.Handler // where paid/free requests go (the origin)
 
 	// Abuse protection for unpaid requests.
 	ChallengesPerMinute  int          // 402 answers per client per minute
@@ -199,9 +201,15 @@ type Gate struct {
 	// config cannot change it; SetSSHGate may turn the gate off or
 	// change price and allow_seconds, but the binary stays this path.
 	localSSHHelper string
+	sshGateMu      sync.Mutex
 
 	nodeLog  rateLog // why no invoice was offered
 	classLog rateLog // bot classifications
+
+	floorMu        sync.Mutex
+	floorOn        bool
+	floorClamps    uint64
+	lastFloorClamp []string
 }
 
 // New returns a Gate. It panics on programmer errors; validate user
@@ -293,6 +301,7 @@ func New(opt Options) *Gate {
 		Protect: append([]string(nil), opt.Protect...), Paused: opt.Paused,
 		PoW: opt.PoW, Policies: opt.Policies, ChallengesPerMinute: opt.ChallengesPerMinute,
 		Surge: cloneSurge(opt.Surge), PausedPoWDifficulty: opt.PausedPoWDifficulty,
+		Autopilot: opt.Autopilot,
 	})
 	return g
 }

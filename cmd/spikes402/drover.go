@@ -13,7 +13,12 @@ import (
 	"github.com/Choffolo/spikes402/pow"
 )
 
+// droverCfg is the local config, used to clamp a signed change to the
+// protection floor. Tests that call applyDrover leave it nil.
+var droverCfg *config.Config
+
 func startDroverLoop(c *drover.Client, g *gate.Gate, cfg *config.Config) {
+	droverCfg = cfg
 	discardMismatchedPendingSSH(c.Store(), g)
 	if last, ok := c.Store().LastGood(); ok {
 		d := c.Store().Unreachable()
@@ -66,7 +71,7 @@ func runDroverLoop(c *drover.Client, g *gate.Gate, every time.Duration) {
 		status = handlePull(g, ap, time.Now(), d, err, status)
 		apMu.Unlock()
 		if gate, did := c.Store().TickRevert(time.Now()); did {
-			if err := g.SetSSHGate(toGateSSH(g, gate)); err != nil {
+			if err := setLiveSSHGate(g, toGateSSH(g, gate)); err != nil {
 				log.Printf("drover: ssh_gate revert: %v", err)
 			} else {
 				log.Print("drover: ssh_gate change reverted (not confirmed in time)")
@@ -164,6 +169,16 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 			live.Policies = pols
 		}
 	}
+	if droverCfg != nil && droverCfg.ProtectionFloor.On() {
+		var why []string
+		live, why = config.ClampLive(droverCfg.ProtectionFloor, droverCfg.ProtectCaseSensitive, g.Settings().Paused, live)
+		for _, w := range why {
+			log.Printf("WARNING: protection_floor clamped signed config: %s", w)
+		}
+		if len(why) > 0 {
+			g.NoteFloorClamp(why)
+		}
+	}
 	if err := g.UpdateSettings(live); err != nil {
 		log.Printf("drover: apply settings: %v", err)
 	}
@@ -179,10 +194,54 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 		log.Printf("drover: mcp ignored: %v", err)
 	}
 	if d.Prudent || d.SSHChanged {
-		if err := g.SetSSHGate(toGateSSH(g, s.SSHGate)); err != nil {
+		if err := setLiveSSHGate(g, toGateSSH(g, s.SSHGate)); err != nil {
 			log.Printf("drover: apply ssh_gate: %v", err)
 		}
 	}
+}
+
+// setLiveSSHGate is the only path that installs a live ssh_gate from
+// Drover. It clamps the Lightning price to the local floor first.
+func setLiveSSHGate(g *gate.Gate, sg *gate.SSHGate) error {
+	return setLiveSSHGateWith(g, sg, droverCfg)
+}
+
+// clampSSHGate raises a SSH Lightning price to min_price_sats, and
+// restores a missing price so the knock cannot fall back to proof-of-work
+// when the floor sets a minimum price. The local max_sats is kept.
+func clampSSHGate(sg *gate.SSHGate, cfg *config.Config) (*gate.SSHGate, []string) {
+	if sg == nil || cfg == nil || cfg.ProtectionFloor == nil || cfg.ProtectionFloor.MinPriceSats < 1 {
+		return sg, nil
+	}
+	min := cfg.ProtectionFloor.MinPriceSats
+	if sg.Price != nil && sg.Price.BaseSats >= min {
+		return sg, nil
+	}
+	cp := *sg
+	maxSats := int64(0)
+	if sg.Price != nil {
+		maxSats = sg.Price.MaxSats
+	}
+	if cfg.SSHGate != nil && cfg.SSHGate.Price != nil && cfg.SSHGate.Price.MaxSats > 0 {
+		maxSats = cfg.SSHGate.Price.MaxSats
+	}
+	if maxSats > 0 && maxSats < min {
+		maxSats = min
+	}
+	cp.Price = &gate.LoginPrice{BaseSats: min, MaxSats: maxSats}
+	return &cp, []string{fmt.Sprintf("ssh_gate.price -> %d", min)}
+}
+
+func setLiveSSHGateWith(g *gate.Gate, sg *gate.SSHGate, cfg *config.Config) error {
+	clamped, why := clampSSHGate(sg, cfg)
+	if err := g.SetSSHGate(clamped); err != nil {
+		return err
+	}
+	if len(why) > 0 {
+		log.Printf("WARNING: protection_floor clamped %s", why[0])
+		g.NoteFloorClamp(why)
+	}
+	return nil
 }
 
 // maxDroverBotPolicies matches the dashboard cap, so a signed config
@@ -252,9 +311,19 @@ func applyPrudentCaps(g *gate.Gate) {
 	live := g.Settings()
 	if live.ChallengesPerMinute > drover.PrudentChallengesPerMinute {
 		live.ChallengesPerMinute = drover.PrudentChallengesPerMinute
-		if err := g.UpdateSettings(live); err != nil {
-			log.Printf("drover: prudent caps: %v", err)
+	}
+	if droverCfg != nil && droverCfg.ProtectionFloor.On() {
+		var why []string
+		live, why = config.ClampLive(droverCfg.ProtectionFloor, droverCfg.ProtectCaseSensitive, live.Paused, live)
+		for _, w := range why {
+			log.Printf("WARNING: protection_floor clamped prudent settings: %s", w)
 		}
+		if len(why) > 0 {
+			g.NoteFloorClamp(why)
+		}
+	}
+	if err := g.UpdateSettings(live); err != nil {
+		log.Printf("drover: prudent caps: %v", err)
 	}
 }
 

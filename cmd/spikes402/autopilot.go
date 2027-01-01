@@ -4,6 +4,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/Choffolo/spikes402/internal/config"
 	"github.com/Choffolo/spikes402/internal/gate"
 )
 
@@ -136,11 +137,29 @@ func (a *autopilot) baseline() uint64 {
 }
 
 func (a *autopilot) update(s gate.Settings) {
+	s = clampAutopilotSettings(a.g, s, a.g.Settings().Paused)
 	if err := a.g.UpdateSettings(s); err != nil {
 		log.Printf("drover: autopilot: %v", err)
 		return
 	}
 	a.engaged, a.applied = true, s
+}
+
+func clampAutopilotSettings(g *gate.Gate, s gate.Settings, curPaused bool) gate.Settings {
+	if droverCfg == nil || !droverCfg.ProtectionFloor.On() {
+		return s
+	}
+	live, why := config.ClampLive(droverCfg.ProtectionFloor, droverCfg.ProtectCaseSensitive, curPaused, s)
+	if len(why) > 0 {
+		for _, w := range why {
+			log.Printf("WARNING: protection_floor clamped autopilot settings: %s", w)
+		}
+		g.NoteFloorClamp(why)
+	}
+	if min := droverCfg.ProtectionFloor.MinPausedPoWDifficulty; min > 0 && live.Paused && pausedBits(live) < min {
+		live.PausedPoWDifficulty = min
+	}
+	return live
 }
 
 // reassert puts the autopilot's pause back after something else (the
@@ -159,8 +178,16 @@ func (a *autopilot) restore(why string) {
 	if !a.engaged {
 		return
 	}
-	live := a.g.Settings()
+	cur := a.g.Settings()
+	live := cur
 	live.Paused, live.PausedPoWDifficulty = a.before.Paused, a.before.PausedPoWDifficulty
+	// slow_mode keep: restore never unpauses. Every pause in force when
+	// the link returns stays until a local admin unpauses.
+	if droverCfg != nil && droverCfg.ProtectionFloor != nil && droverCfg.ProtectionFloor.SlowMode == "keep" && cur.Paused {
+		live.Paused = true
+		live.PausedPoWDifficulty = cur.PausedPoWDifficulty
+	}
+	live = clampAutopilotSettings(a.g, live, live.Paused)
 	if err := a.g.UpdateSettings(live); err != nil {
 		log.Printf("drover: autopilot restore: %v", err)
 	}

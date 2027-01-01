@@ -30,6 +30,9 @@ type Client struct {
 	// Allow, if set, refuses a verified config before it is stored as
 	// last good. The last good config stays in force.
 	Allow func(SignedConfig) error
+	// FloorHeader, if set, is sent as X-Spikes402-Floor on every pull.
+	// Older Drover servers ignore unknown headers.
+	FloorHeader string
 }
 
 // ErrIncompatible is a verified signed config this wall must not apply.
@@ -175,6 +178,9 @@ func (c *Client) post(path string, body map[string]any) (int, []byte, error) {
 		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.FloorHeader != "" && path == "/v1/config" {
+		req.Header.Set("X-Spikes402-Floor", c.FloorHeader)
+	}
 	res, err := c.httpc.Do(req)
 	if err != nil {
 		return 0, nil, err
