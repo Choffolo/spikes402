@@ -152,6 +152,11 @@ slow-mode difficulty and autopilot `min_bits`, force autopilot off
 `challenges_per_minute`, raise `ssh_gate.price`). Each clamp is
 logged. The last good signed config is still recorded.
 `pow_seconds_per_sat` is not covered by the floor.
+`slow_mode: "keep"` also keeps a pause an operator started while the
+link was down. If the autopilot itself started the pause, the wall
+may restore the pre-outage unpaused state when the link returns.
+An SSH confirm-or-revert restores the previous `ssh_gate` only after
+the price is clamped to the floor.
 
 The wall reports the floor on `POST /v1/config` as
 `X-Spikes402-Floor`, a compact canonical list such as

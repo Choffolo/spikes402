@@ -251,7 +251,7 @@ func main() {
 		if err := g.UpdateSettings(live); err != nil {
 			log.Fatal(err)
 		}
-		clampSSHPrice(g, cfg)
+		_ = setLiveSSHGateWith(g, g.LiveSSHGate(), cfg)
 		log.Printf("protection floor on")
 	}
 	if droverClient != nil {

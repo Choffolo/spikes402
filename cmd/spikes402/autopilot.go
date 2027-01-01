@@ -137,7 +137,7 @@ func (a *autopilot) baseline() uint64 {
 }
 
 func (a *autopilot) update(s gate.Settings) {
-	s = clampAutopilotSettings(a.g, s)
+	s = clampAutopilotSettings(a.g, s, a.g.Settings().Paused)
 	if err := a.g.UpdateSettings(s); err != nil {
 		log.Printf("drover: autopilot: %v", err)
 		return
@@ -145,12 +145,15 @@ func (a *autopilot) update(s gate.Settings) {
 	a.engaged, a.applied = true, s
 }
 
-func clampAutopilotSettings(g *gate.Gate, s gate.Settings) gate.Settings {
+func clampAutopilotSettings(g *gate.Gate, s gate.Settings, curPaused bool) gate.Settings {
 	if droverCfg == nil || !droverCfg.ProtectionFloor.On() {
 		return s
 	}
-	live, why := config.ClampLive(droverCfg.ProtectionFloor, droverCfg.ProtectCaseSensitive, s.Paused, s)
+	live, why := config.ClampLive(droverCfg.ProtectionFloor, droverCfg.ProtectCaseSensitive, curPaused, s)
 	if len(why) > 0 {
+		for _, w := range why {
+			log.Printf("WARNING: protection_floor clamped autopilot settings: %s", w)
+		}
 		g.NoteFloorClamp(why)
 	}
 	if min := droverCfg.ProtectionFloor.MinPausedPoWDifficulty; min > 0 && live.Paused && pausedBits(live) < min {
@@ -175,14 +178,41 @@ func (a *autopilot) restore(why string) {
 	if !a.engaged {
 		return
 	}
-	live := a.g.Settings()
+	cur := a.g.Settings()
+	live := cur
 	live.Paused, live.PausedPoWDifficulty = a.before.Paused, a.before.PausedPoWDifficulty
-	live = clampAutopilotSettings(a.g, live)
+	// slow_mode keep: a pause an operator started while the link was
+	// down stays. If the autopilot itself started the pause, restoring
+	// the pre-outage unpaused state is allowed.
+	if droverCfg != nil && droverCfg.ProtectionFloor != nil && droverCfg.ProtectionFloor.SlowMode == "keep" &&
+		cur.Paused && a.before.Paused {
+		live.Paused = true
+	}
+	if droverCfg != nil && droverCfg.ProtectionFloor != nil && droverCfg.ProtectionFloor.SlowMode == "keep" &&
+		cur.Paused && !a.before.Paused && operatorPauseDuringOutage(a, cur) {
+		live.Paused = true
+		live.PausedPoWDifficulty = cur.PausedPoWDifficulty
+	}
+	keepPaused := live.Paused
+	live = clampAutopilotSettings(a.g, live, keepPaused)
 	if err := a.g.UpdateSettings(live); err != nil {
 		log.Printf("drover: autopilot restore: %v", err)
 	}
 	a.engaged, a.floor = false, 0
 	log.Printf("drover: %s; autopilot changes undone", why)
+}
+
+// operatorPauseDuringOutage reports a pause that is not only the
+// autopilot's own engage: the wall is paused while the autopilot's
+// applied state is missing or differs from what is live.
+func operatorPauseDuringOutage(a *autopilot, cur gate.Settings) bool {
+	if !cur.Paused {
+		return false
+	}
+	if !a.applied.Paused {
+		return true
+	}
+	return cur.PausedPoWDifficulty != a.applied.PausedPoWDifficulty
 }
 
 func pausedBits(s gate.Settings) int {

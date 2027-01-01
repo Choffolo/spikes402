@@ -141,6 +141,99 @@ func TestApplyDroverClampsSSHPrice(t *testing.T) {
 	}
 }
 
+func TestSSHRevertClampsPrice(t *testing.T) {
+	local := "/usr/local/sbin/spikes402-ssh-allow"
+	g := applyGate(t, gate.Options{
+		SSHGate:  &gate.SSHGate{Helper: local, AllowSeconds: 60, Price: &gate.LoginPrice{BaseSats: 10}},
+		SSHAllow: func(string, int) error { return nil },
+	})
+	droverCfg = &config.Config{
+		PriceSats: 10, Protect: []string{"/premium/**"},
+		SSHGate:         &gate.SSHGate{Helper: local, Price: &gate.LoginPrice{BaseSats: 10}},
+		ProtectionFloor: &config.ProtectionFloor{MinPriceSats: 5},
+	}
+	t.Cleanup(func() { droverCfg = nil })
+
+	low := 1
+	prev := toGateSSH(g, &drover.SSHGate{Helper: local, AllowSeconds: 60, Price: &low})
+	if err := setLiveSSHGate(g, prev); err != nil {
+		t.Fatal(err)
+	}
+	if live := g.LiveSSHGate(); live == nil || live.Price == nil || live.Price.BaseSats < 5 {
+		t.Fatalf("revert restored a below-floor ssh price: %+v", live)
+	}
+
+	prev = toGateSSH(g, &drover.SSHGate{Helper: local, AllowSeconds: 60})
+	if err := setLiveSSHGate(g, prev); err != nil {
+		t.Fatal(err)
+	}
+	if live := g.LiveSSHGate(); live == nil || live.Price == nil || live.Price.BaseSats < 5 {
+		t.Fatalf("revert restored a missing ssh price: %+v", live)
+	}
+}
+
+func TestSlowModeKeepHoldsOperatorPauseDuringOutage(t *testing.T) {
+	g := applyGate(t, gate.Options{PriceSats: 10, Protect: []string{"/premium/**"}})
+	droverCfg = &config.Config{
+		PriceSats: 10, Protect: []string{"/premium/**"},
+		ProtectionFloor: &config.ProtectionFloor{SlowMode: "keep"},
+	}
+	t.Cleanup(func() { droverCfg = nil })
+
+	a, now := newAutopilot(g), time.Now()
+	d := droverVer(1)
+	off := false
+	d.Config.Settings.Paused = &off
+	handlePull(g, a, now, d, nil, "")
+	for i := 0; i < 3; i++ {
+		handlePull(g, a, now, unreachable(d, false), errDown, "failed")
+	}
+	s := g.Settings()
+	s.Paused = true
+	if err := g.UpdateSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	d2 := droverVer(2)
+	d2.Config.Settings.Paused = &off
+	handlePull(g, a, now, d2, nil, "failed")
+	if !g.Settings().Paused {
+		t.Fatal("slow_mode keep lifted an operator pause started during the outage")
+	}
+}
+
+func TestSlowModeKeepAllowsAutopilotRestore(t *testing.T) {
+	g := applyGate(t, gate.Options{
+		PriceSats: 10, Protect: []string{"/premium/**"},
+		Autopilot: gate.Autopilot{Mode: gate.AutopilotPause},
+	})
+	droverCfg = &config.Config{
+		PriceSats: 10, Protect: []string{"/premium/**"},
+		ProtectionFloor: &config.ProtectionFloor{SlowMode: "keep"},
+		Autopilot:       gate.Autopilot{Mode: gate.AutopilotPause},
+	}
+	t.Cleanup(func() { droverCfg = nil })
+	live := g.Settings()
+	live.Autopilot = droverCfg.Autopilot
+	if err := g.UpdateSettings(live); err != nil {
+		t.Fatal(err)
+	}
+	a, now := newAutopilot(g), time.Now()
+	d := droverVer(1)
+	off := false
+	d.Config.Settings.Paused = &off
+	handlePull(g, a, now, d, nil, "")
+	for i := 0; i < 3; i++ {
+		handlePull(g, a, now, unreachable(d, false), errDown, "failed")
+	}
+	if !g.Settings().Paused {
+		t.Fatal("autopilot did not pause")
+	}
+	handlePull(g, a, now, droverVer(2), nil, "failed")
+	if g.Settings().Paused {
+		t.Fatal("autopilot-started pause should restore the pre-outage state")
+	}
+}
+
 func TestApplyDroverNoFloorUnchanged(t *testing.T) {
 	droverCfg = nil
 	g := applyGate(t, gate.Options{PriceSats: 10})

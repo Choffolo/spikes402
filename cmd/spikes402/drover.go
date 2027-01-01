@@ -71,7 +71,7 @@ func runDroverLoop(c *drover.Client, g *gate.Gate, every time.Duration) {
 		status = handlePull(g, ap, time.Now(), d, err, status)
 		apMu.Unlock()
 		if gate, did := c.Store().TickRevert(time.Now()); did {
-			if err := g.SetSSHGate(toGateSSH(g, gate)); err != nil {
+			if err := setLiveSSHGate(g, toGateSSH(g, gate)); err != nil {
 				log.Printf("drover: ssh_gate revert: %v", err)
 			} else {
 				log.Print("drover: ssh_gate change reverted (not confirmed in time)")
@@ -194,36 +194,55 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 		log.Printf("drover: mcp ignored: %v", err)
 	}
 	if d.Prudent || d.SSHChanged {
-		if err := g.SetSSHGate(toGateSSH(g, s.SSHGate)); err != nil {
+		if err := setLiveSSHGate(g, toGateSSH(g, s.SSHGate)); err != nil {
 			log.Printf("drover: apply ssh_gate: %v", err)
 		}
 	}
-	clampSSHPrice(g, droverCfg)
 }
 
-// clampSSHPrice raises a live SSH Lightning price to min_price_sats, and
+// setLiveSSHGate is the only path that installs a live ssh_gate from
+// Drover. It clamps the Lightning price to the local floor first.
+func setLiveSSHGate(g *gate.Gate, sg *gate.SSHGate) error {
+	sg = clampSSHGate(sg, droverCfg, g)
+	return g.SetSSHGate(sg)
+}
+
+// clampSSHGate raises a SSH Lightning price to min_price_sats, and
 // restores a missing price so the knock cannot fall back to proof-of-work
 // when the floor sets a minimum price.
-func clampSSHPrice(g *gate.Gate, cfg *config.Config) {
-	if cfg == nil || cfg.ProtectionFloor == nil || cfg.ProtectionFloor.MinPriceSats < 1 {
-		return
+func clampSSHGate(sg *gate.SSHGate, cfg *config.Config, g *gate.Gate) *gate.SSHGate {
+	if sg == nil || cfg == nil || cfg.ProtectionFloor == nil || cfg.ProtectionFloor.MinPriceSats < 1 {
+		return sg
 	}
+	min := cfg.ProtectionFloor.MinPriceSats
+	if sg.Price != nil && sg.Price.BaseSats >= min {
+		return sg
+	}
+	cp := *sg
+	if sg.Price != nil {
+		p := *sg.Price
+		cp.Price = &p
+	}
+	cp.Price = &gate.LoginPrice{BaseSats: min}
+	why := []string{fmt.Sprintf("ssh_gate.price -> %d", min)}
+	log.Printf("WARNING: protection_floor clamped ssh_gate.price to %d", min)
+	if g != nil {
+		g.NoteFloorClamp(why)
+	}
+	return &cp
+}
+
+// clampSSHPrice clamps the ssh_gate already in force.
+func clampSSHPrice(g *gate.Gate, cfg *config.Config) {
 	live := g.LiveSSHGate()
 	if live == nil {
 		return
 	}
-	min := cfg.ProtectionFloor.MinPriceSats
-	if live.Price != nil && live.Price.BaseSats >= min {
-		return
-	}
-	live.Price = &gate.LoginPrice{BaseSats: min}
-	if err := g.SetSSHGate(live); err != nil {
-		log.Printf("drover: ssh_gate.price clamp: %v", err)
-		return
-	}
-	why := []string{fmt.Sprintf("ssh_gate.price -> %d", min)}
-	log.Printf("WARNING: protection_floor clamped ssh_gate.price to %d", min)
-	g.NoteFloorClamp(why)
+	_ = setLiveSSHGateWith(g, live, cfg)
+}
+
+func setLiveSSHGateWith(g *gate.Gate, sg *gate.SSHGate, cfg *config.Config) error {
+	return g.SetSSHGate(clampSSHGate(sg, cfg, g))
 }
 
 // maxDroverBotPolicies matches the dashboard cap, so a signed config

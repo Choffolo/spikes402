@@ -8,7 +8,8 @@
   floor, and a warning is logged per field. The dashboard and
   `/.spikes402/wall-status` show the clamp count. The wall reports the
   floor to Drover in `X-Spikes402-Floor`. `pow_seconds_per_sat` is
-  not covered by the floor.
+  not covered by the floor. An SSH confirm-or-revert cannot restore a
+  price below `min_price_sats`.
 - **Security.** A signed Drover config can no longer choose
   `ssh_gate.helper`. The helper runs privileged (directly or via
   `sudo -n`), so it comes only from the local config file. A signed
