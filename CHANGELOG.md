@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 - 2027-01-01
 
 - Optional local `protection_floor` (off by default, config file only).
   A signed Drover config, the dashboard, or the admin API that would go
@@ -32,6 +32,8 @@
   Invoice limits are not relaxed. Login needs `login_price`; SSH needs
   `ssh_gate.price`. Incompatible PoW-only settings are refused at startup.
   `pow_enabled` is config-file only.
+
+[Compare with v0.8.1](https://github.com/Choffolo/spikes402/compare/v0.8.1...v0.9.0)
 
 ## 0.8.1
 
