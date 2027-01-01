@@ -14,11 +14,11 @@ Created by [Andrea Rota (Choffolo)](https://github.com/Choffolo).
 
 ## Status and limits
 
-> **Experimental.** This is a first prototype. Do not use it with real money on mainnet before an independent review.
+> **Pre-1.0.** The software is early: APIs and configuration may change. It has not been independently audited. The public demo at [spikes402.dev](https://spikes402.dev) runs on Bitcoin mainnet and takes real Lightning payments of a few satoshis; paying risks those few sats. Proof-of-work is there if you want to try without paying. The browser wallet is a prototype: on mainnet, keep only tiny amounts.
 
 - Not independently audited.
 - Real Lightning backend: [phoenixd](#using-a-real-lightning-node-phoenixd) only. No LND yet.
-- Single instance. Spent tokens are not shared across proxies.
+- Single instance by default. Spent tokens stay on that proxy unless the optional [Drover pull client](docs/drover-pull.md) records them on a shared store.
 - Tokens are not macaroons. The L402 header layout is used, but the token is a simpler HMAC-signed string. Clients that treat it as opaque work; clients that decode macaroons, such as Lightning Labs' tools, will not understand it yet. See [Security notes](#security-notes).
 - The browser wallet is an early prototype, published on the [Chrome Web Store](https://chromewebstore.google.com/detail/spikes402-wallet/koilcofkocjdgfneheaalchdfompfijf) as version 0.1.6.
 - The public demo takes real Lightning payments of a few satoshis. Proof-of-work is there if you want to try without paying.
@@ -1724,8 +1724,10 @@ bin/spikes-bot -sign -serve-directory 127.0.0.1:8403 http://localhost:8402/premi
   is set, also on disk in `state_dir` so a restart cannot replay them.
   Expired ones are dropped from memory every 5 minutes and from the disk
   snapshot at each compaction.
-  Run **one** proxy instance. Without a configured `secret_key` (the fake
-  backend's random key), a restart still forgets them.
+  Run **one** proxy instance, unless the optional Drover pull client
+  records spent tokens on a shared store. Without a configured
+  `secret_key` (the fake backend's random key), a restart still forgets
+  them.
 - Rate limits are per IP. A botnet with many addresses can use up the global
   invoice budget; paying visitors then get proof-of-work only until it
   refills, or `503` when `pow_enabled` is `false`. The node itself stays

@@ -53,14 +53,26 @@ Each release image is signed keylessly with [cosign](https://docs.sigstore.dev/c
 (Sigstore, GitHub Actions identity). The signature covers the multi-arch
 index. A provenance attestation and an image SBOM are also attached.
 
+Verify by digest. For `v0.9.0` the multi-arch index digest is
+`sha256:544b7a15c0345958236575d0d4d437ae08db075012555aab570da1c5466880e8`.
+
 ```sh
-cosign verify ghcr.io/choffolo/spikes402:v0.9.0 \
+cosign verify ghcr.io/choffolo/spikes402@sha256:544b7a15c0345958236575d0d4d437ae08db075012555aab570da1c5466880e8 \
   --certificate-identity-regexp '^https://github.com/Choffolo/spikes402/.github/workflows/release.yml@refs/tags/v.+$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-CI signs images with cosign v3, which writes the new bundle format by
-default. If you verify with cosign v2, pass `--new-bundle-format` as well.
+cosign v3 verifies this as written. CI signs with cosign v3
+([sigstore/cosign-installer](https://github.com/sigstore/cosign-installer)
+v4), which writes the OCI bundle format. cosign v2 clients need
+`--new-bundle-format`; without it they print `no signatures found`:
+
+```sh
+cosign verify --new-bundle-format \
+  ghcr.io/choffolo/spikes402@sha256:544b7a15c0345958236575d0d4d437ae08db075012555aab570da1c5466880e8 \
+  --certificate-identity-regexp '^https://github.com/Choffolo/spikes402/.github/workflows/release.yml@refs/tags/v.+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 
 1. Copy the example config and edit the `origin` (the site you are
