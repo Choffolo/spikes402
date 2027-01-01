@@ -125,6 +125,9 @@ func (g *Gate) LiveSSHGate() *SSHGate {
 // timer itself is owned by the drover pull client and is independent of
 // Drover being reachable.
 func (g *Gate) SetSSHGate(sg *SSHGate) error {
+	if sg != nil && g.localSSHHelper == "" {
+		return errors.New(`ssh_gate needs a helper from the local config file`)
+	}
 	if sg != nil && g.localSSHHelper != "" && sg.Helper != g.localSSHHelper {
 		cp := *sg
 		if sg.Price != nil {
@@ -425,7 +428,10 @@ func (g *Gate) callSSHHelper(ip string, seconds int) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sshHelperTimeout)
 	defer cancel()
-	helper, sec := g.opt.SSHGate.Helper, strconv.Itoa(seconds)
+	helper, sec := g.localSSHHelper, strconv.Itoa(seconds)
+	if helper == "" {
+		return errors.New("ssh helper is not configured")
+	}
 	// The proxy is unprivileged; sudoers (contrib/ssh-gating/sudoers) lets
 	// it run this one command as root. When already root, call the helper
 	// directly.

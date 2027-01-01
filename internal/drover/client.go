@@ -132,6 +132,11 @@ func (c *Client) Pull(runningVersion int, status string) (Decision, error) {
 			d := Decision{Reason: err.Error()}
 			if last, ok := c.store.LastGood(); ok {
 				d.Config = last
+				if c.store.PrudentNeeded(c.now()) {
+					d.Prudent = true
+					d.Config.Settings = PrudentSettings(last.Settings)
+					d.Reason = err.Error() + ", last good expired (prudent mode)"
+				}
 			}
 			return d, fmt.Errorf("%w: %v", ErrIncompatible, err)
 		}

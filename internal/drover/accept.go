@@ -224,6 +224,15 @@ func (s *Store) ConfirmSSH() {
 	_ = s.savePending()
 }
 
+// DiscardPending drops a confirm-or-revert timer without changing ssh_gate.
+func (s *Store) DiscardPending() {
+	if s.pending == nil {
+		return
+	}
+	s.pending = nil
+	_ = s.savePending()
+}
+
 // PendingSSH reports whether a revert timer is running.
 func (s *Store) PendingSSH() (*sshPending, bool) {
 	if s.pending == nil || s.pending.Confirmed {

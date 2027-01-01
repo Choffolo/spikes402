@@ -69,6 +69,14 @@ certificate is refused.
   `ssh_gate` to turn the knock off. A wall whose local file has no
   `ssh_gate` will not enable the knock from a signed config. There is
   no signed field for sudo usage or helper arguments.
+  **Upgrade:** before upgrading, make sure every wall's local
+  `ssh_gate.helper` matches what Drover sends. Walls that got
+  `ssh_gate` only from Drover lose SSH knocking until a local helper
+  is set. A stored last-good config with a different helper still
+  applies its other settings, including a pause. If that config has
+  expired, prudent mode tightens the caps already in force and never
+  loosens them. A pending `ssh_gate` revert whose helper is not the
+  local one is discarded at startup.
 - **Pinned TLS.** The wall trusts only `ca_cert` and checks the leaf pin on every connection.
 
 The last good signed config is stored in `state_dir/drover-last-good.json`.
