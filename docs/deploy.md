@@ -58,7 +58,7 @@ Verify by digest. For `v0.9.0` the multi-arch index digest is
 
 ```sh
 cosign verify ghcr.io/choffolo/spikes402@sha256:544b7a15c0345958236575d0d4d437ae08db075012555aab570da1c5466880e8 \
-  --certificate-identity-regexp '^https://github.com/Choffolo/spikes402/.github/workflows/release.yml@refs/tags/v.*$' \
+  --certificate-identity-regexp '^https://github.com/Choffolo/spikes402/.github/workflows/release.yml@refs/tags/v.+$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -70,7 +70,7 @@ v4), which writes the OCI bundle format. cosign v2 clients need
 ```sh
 cosign verify --new-bundle-format \
   ghcr.io/choffolo/spikes402@sha256:544b7a15c0345958236575d0d4d437ae08db075012555aab570da1c5466880e8 \
-  --certificate-identity-regexp '^https://github.com/Choffolo/spikes402/.github/workflows/release.yml@refs/tags/v.*$' \
+  --certificate-identity-regexp '^https://github.com/Choffolo/spikes402/.github/workflows/release.yml@refs/tags/v.+$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
