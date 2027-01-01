@@ -269,11 +269,9 @@ async function sendFromPopup(destination: string, amountSats?: number): Promise<
   const maxFeeSats = isBolt11(dest) ? maxFeeSatsFor(amount ?? 0) : undefined;
   let reservation: Reservation | undefined;
   if (isBolt11(dest)) {
-    const info = parseBolt11Info(dest);
-    const s = await loadState();
-    const bad = checkInvoice(info, s.settings.network, s.guard, readClock());
-    if (bad) throw new Error(bad);
-    reservation = await reservePopup(dest, info.paymentHash, amount ?? 0, maxFeeSats ?? 0);
+    const reserved = await reservePopup(dest, parseBolt11Info(dest), amount ?? 0, maxFeeSats ?? 0);
+    if (typeof reserved === "string") throw new Error(reserved);
+    reservation = reserved;
   }
   try {
     const res = await walletCall<{ preimage?: string; detail: string; feeSats?: number }>("send", {
@@ -594,13 +592,15 @@ function finishReservation(
 }
 
 /** Popup invoice: remember the hash and a transfer id before the wallet is asked to pay. Not counted in the page budget. */
-function reservePopup(invoice: string, hash: string, amountSats: number, feeSats: number): Promise<Reservation> {
+function reservePopup(invoice: string, info: Bolt11Info, amountSats: number, feeSats: number): Promise<Reservation | string> {
   return updateState((s) => {
+    const bad = checkInvoice(info, s.settings.network, s.guard, readClock());
+    if (bad) return bad;
     const reservation: Reservation = {
       id: crypto.randomUUID(),
       origin: "popup",
       day: todayLocal(),
-      hash,
+      hash: info.paymentHash,
       amountSats,
       feeSats,
       invoice,
@@ -609,7 +609,7 @@ function reservePopup(invoice: string, hash: string, amountSats: number, feeSats
       budgeted: false,
       time: new Date().toISOString(),
     };
-    s.guard = recordPayment(s.guard, readClock(), { site: "popup", page: "popup", hash });
+    s.guard = recordPayment(s.guard, readClock(), { site: "popup", page: "popup", hash: info.paymentHash });
     s.reservations = [...s.reservations, reservation];
     return reservation;
   });

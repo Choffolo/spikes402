@@ -435,7 +435,7 @@ try {
     for (const [i, name] of ["08-lightning-only-402.png", "06-allow-site-on-402.png", "07-confirm-over-budget.png"].entries()) {
       writeFileSync(join(seq, `f${String(i).padStart(2, "0")}.png`), readFileSync(join(captureDir, name)));
     }
-    spawnSync("ffmpeg", ["-y", "-framerate", "1/4", "-i", join(seq, "f%02d.png"), "-vf", "scale=1280:800:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", "-loop", "0", join(captureDir, "one-click-flow.gif")], { stdio: "ignore" });
+    spawnSync("ffmpeg", ["-y", "-framerate", "1/4", "-i", join(seq, "f%02d.png"), "-vf", "scale=1280:800:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", "-loop", "0", join(captureDir, "lightning-only-402.gif")], { stdio: "ignore" });
   }
   const readWallet = () =>
     popup.eval(`new Promise((res) => chrome.storage.local.get("spikes402", (r) => res(r.spikes402 || {})))`);

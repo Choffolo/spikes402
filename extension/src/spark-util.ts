@@ -53,11 +53,6 @@ export function sendRequestFailed(status: string | undefined): boolean {
   return !!status && FAILED_SEND.has(status);
 }
 
-/** The swap came back: the invoice was not paid. */
-export function sendRequestReturned(status: string | undefined): boolean {
-  return status === "USER_SWAP_RETURNED";
-}
-
 export function sendRequestHasPreimage(req: { paymentPreimage?: string } | null | undefined): string | undefined {
   const p = req?.paymentPreimage?.trim();
   return p ? p : undefined;

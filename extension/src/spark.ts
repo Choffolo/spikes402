@@ -132,7 +132,7 @@ export const sparkBackend: WalletBackend = {
       if (!payment || !("id" in payment) || !payment.id) {
         throw new WalletError("The payment did not return a Lightning send request (no preimage).");
       }
-      const settled = await waitForPreimage(w, payment.id);
+      const settled = await waitForPreimage(w, payment.id, transferId);
       await assertPreimageMatchesInvoice(dest, settled.preimage);
       return {
         preimage: settled.preimage,
@@ -165,16 +165,21 @@ function need(): SparkWallet {
 async function waitForPreimage(
   w: SparkWallet,
   id: string,
+  transferId?: string,
 ): Promise<{ preimage: string; feeSats?: number }> {
   for (let i = 0; i < PREIMAGE_POLL_ATTEMPTS; i++) {
-    const req = await w.getLightningSendRequest(id);
-    const preimage = sendRequestHasPreimage(req);
-    if (preimage) return { preimage, feeSats: feeSatsFromSendRequest(req) };
+    try {
+      const req = await w.getLightningSendRequest(id);
+      const preimage = sendRequestHasPreimage(req);
+      if (preimage) return { preimage, feeSats: feeSatsFromSendRequest(req) };
+    } catch {
+      // A lookup error, including a GraphQL failure, does not mean the payment failed.
+    }
     // PREIMAGE_PROVIDING_FAILED and TRANSFER_FAILED can follow a paid invoice.
     // A failed-looking status can also settle later, so keep waiting for the preimage.
     await new Promise((r) => setTimeout(r, i < FAST_POLL_ATTEMPTS ? FAST_POLL_MS : SLOW_POLL_MS));
   }
-  throw new PaymentPendingError("Timed out waiting for the Lightning payment preimage.", id);
+  throw new PaymentPendingError("Timed out waiting for the Lightning payment preimage.", id, transferId);
 }
 
 type ResumeWallet = SparkWallet & {

@@ -99,10 +99,11 @@ What the wallet stores, who it talks to, and how to delete it:
   `resumeLightningSend` and `resolveSendOutcome`. Only
   `resolveSendOutcome` saying `notSent` releases the amount.
   `PREIMAGE_PROVIDING_FAILED` and `TRANSFER_FAILED` can follow a paid
-  invoice, so they stay unconfirmed. A payment that could not be
-  looked up (for example the browser was closed mid-send) stays counted
-  until the end of that day. A slow invoice does not hold up other
-  payments.
+  invoice, so they stay unconfirmed. A lookup error while waiting for
+  the preimage also stays unconfirmed. Every new reservation stores a
+  transfer id, so a payment interrupted mid-send (for example the
+  browser was closed) is looked up again on the next unlock. A slow
+  invoice does not hold up other payments.
 - Confirmations queue up (up to 10 waiting); the popup shows the oldest
   and how many more wait. Each one expires after 5 minutes on its own; an
   expired or answered confirmation cannot be answered again.

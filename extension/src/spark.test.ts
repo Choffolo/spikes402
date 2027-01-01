@@ -53,6 +53,20 @@ describe("spark backend send", () => {
     expect((err as PaymentPendingError).requestId).toBe("req-1");
   });
 
+  it("a GraphQL error while waiting for the preimage stays pending and keeps both ids", async () => {
+    vi.useFakeTimers();
+    wallet.getLightningSendRequest.mockRejectedValue(
+      Object.assign(new Error("Failed to execute GraphQL query"), { name: "SparkRequestError" }),
+    );
+    const { sparkBackend } = await import("./spark");
+    const p = sparkBackend.send(invoice, undefined, { maxFeeSats: 25, transferId: "ours" }).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(61_000);
+    const err = await p;
+    expect(err).toBeInstanceOf(PaymentPendingError);
+    expect((err as PaymentPendingError).requestId).toBe("req-1");
+    expect((err as PaymentPendingError).transferId).toBe("ours");
+  });
+
   it("a failed-looking SSP status stays pending, because the payment can still settle", async () => {
     vi.useFakeTimers();
     wallet.getLightningSendRequest.mockResolvedValue({ status: "LIGHTNING_PAYMENT_FAILED" });
