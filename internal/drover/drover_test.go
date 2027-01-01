@@ -508,6 +508,50 @@ func TestAcceptRejectsOtherInstanceAndGroup(t *testing.T) {
 	}
 }
 
+func TestPullAllowExpiredIsPrudent(t *testing.T) {
+	priv, pub := testSigner(t)
+	dir := t.TempDir()
+	start := time.Now()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/register", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"group_id":"shop-a","instance_id":"web-1"}`))
+	})
+	n := 0
+	mux.HandleFunc("POST /v1/config", func(w http.ResponseWriter, r *http.Request) {
+		n++
+		var sc SignedConfig
+		if n == 1 {
+			sc = signed(t, priv, 1, start.Add(time.Hour), nil)
+		} else {
+			sc = signed(t, priv, 2, start.Add(time.Hour), &SSHGate{Helper: "/usr/bin/true", AllowSeconds: 30})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sc)
+	})
+	srv, der := startTLSTestServer(t, mux)
+	c, err := OpenClient(testClientConfig(t, dir, srv.URL, der, pub), filepath.Join(dir, "st"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Register(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Pull(0, ""); err != nil {
+		t.Fatal(err)
+	}
+	c.now = func() time.Time { return start.Add(2 * time.Hour) }
+	c.Allow = func(SignedConfig) error { return errors.New("helper differs") }
+	d, err := c.Pull(1, "ok")
+	if !errors.Is(err, ErrIncompatible) || !d.Prudent {
+		t.Fatalf("expired incompatible: prudent=%v err=%v", d.Prudent, err)
+	}
+	last, ok := c.Store().LastGood()
+	if !ok || last.Version != 1 {
+		t.Fatalf("last good moved: %+v", last)
+	}
+}
+
 func TestPullRejectsOtherInstance(t *testing.T) {
 	priv, pub := testSigner(t)
 	dir := t.TempDir()

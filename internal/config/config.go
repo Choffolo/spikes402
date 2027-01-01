@@ -775,10 +775,14 @@ func (c *Config) checkLightningOnly() error {
 	return nil
 }
 
-// CheckDroverSettings refuses a signed Drover config that would combine
-// with this wall's pow_enabled=false into a PoW-only state. The caller
+// CheckDroverSettings refuses a signed Drover config that this wall must
+// not apply: a helper path that is not the local one, or a combination
+// with pow_enabled=false that would leave a PoW-only state. The caller
 // keeps the last good config.
 func (c *Config) CheckDroverSettings(s drover.Settings) error {
+	if err := c.checkDroverSSHHelper(s); err != nil {
+		return err
+	}
 	if c.PoWOn() {
 		return nil
 	}
@@ -795,6 +799,23 @@ func (c *Config) CheckDroverSettings(s drover.Settings) error {
 	}
 	if s.SSHGate != nil && (s.SSHGate.Price == nil || *s.SSHGate.Price < 1) {
 		return errors.New(`"pow_enabled" is false: signed ssh_gate needs a Lightning price`)
+	}
+	return nil
+}
+
+// checkDroverSSHHelper refuses a signed ssh_gate whose helper is not the
+// one in the local config file. The helper runs privileged, so a stolen
+// Drover signing key must not choose the binary. Price and allow_seconds
+// may still change. Omitting ssh_gate (turning the knock off) is allowed.
+func (c *Config) checkDroverSSHHelper(s drover.Settings) error {
+	if s.SSHGate == nil {
+		return nil
+	}
+	if c == nil || c.SSHGate == nil {
+		return errors.New(`signed ssh_gate needs "ssh_gate" in the local config file (the helper is never taken from Drover)`)
+	}
+	if s.SSHGate.Helper != c.SSHGate.Helper {
+		return fmt.Errorf("signed ssh_gate.helper %q differs from the local config", s.SSHGate.Helper)
 	}
 	return nil
 }

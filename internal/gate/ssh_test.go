@@ -239,6 +239,48 @@ func TestSSHPayFlow(t *testing.T) {
 	}
 }
 
+func TestSetSSHGatePinsLocalHelper(t *testing.T) {
+	f := newSSHFixture(t)
+	if err := f.gate.SetSSHGate(&SSHGate{Helper: "/usr/bin/false", AllowSeconds: 15}); err != nil {
+		t.Fatal(err)
+	}
+	live := f.gate.LiveSSHGate()
+	if live == nil || live.Helper != "/usr/bin/true" || live.AllowSeconds != 15 {
+		t.Fatalf("helper not pinned: %+v", live)
+	}
+}
+
+func TestSetSSHGateRefusesWithoutLocalHelper(t *testing.T) {
+	g := New(Options{
+		PriceSats: 10, Protect: []string{"/premium/**"},
+		PoW:          func(int64) pow.Params { return pow.Params{Algorithm: pow.SHA256d, Difficulty: 8} },
+		ChallengeTTL: time.Minute, PassTTL: DefaultPassTTL,
+		SecretKey: []byte(strings.Repeat("s", 32)), Lightning: lightning.NewFake(),
+		Next:                http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		ChallengesPerMinute: 1000, MaxInvoicesPerMinute: 6000, MaxPendingInvoices: 1000,
+	})
+	if err := g.SetSSHGate(&SSHGate{Helper: "/usr/bin/true"}); err == nil {
+		t.Fatal("enabled ssh_gate without a local helper")
+	}
+	if g.LiveSSHGate() != nil {
+		t.Fatal("ssh_gate turned on")
+	}
+}
+
+func TestCallSSHHelperUsesLocalPath(t *testing.T) {
+	f := newSSHFixture(t)
+	f.gate.opt.SSHAllow = nil
+	f.gate.localSSHHelper = "/no/such/local-helper"
+	f.gate.opt.SSHGate.Helper = "/usr/bin/true"
+	if err := f.gate.callSSHHelper("203.0.113.9", 15); err == nil {
+		t.Fatal("ran the stored helper instead of the local path")
+	}
+	f.gate.localSSHHelper = ""
+	if err := f.gate.callSSHHelper("203.0.113.9", 15); err == nil {
+		t.Fatal("ran a helper with no local path")
+	}
+}
+
 func TestCheckSSHGate(t *testing.T) {
 	if err := CheckSSHGate(nil); err != nil {
 		t.Fatal(err)

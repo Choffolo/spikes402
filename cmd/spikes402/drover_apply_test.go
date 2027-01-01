@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -428,6 +430,158 @@ func TestApplyDroverLightningOnlyRejectsPoWSettings(t *testing.T) {
 	applyDrover(g, d)
 	if g.Settings().PriceSats != 99 {
 		t.Fatalf("compatible signed config not applied: %d", g.Settings().PriceSats)
+	}
+}
+
+func TestApplyDroverSSHHelperPinned(t *testing.T) {
+	local := "/usr/local/sbin/spikes402-ssh-allow"
+	g := applyGate(t, gate.Options{
+		SSHGate:  &gate.SSHGate{Helper: local, AllowSeconds: 60},
+		SSHAllow: func(string, int) error { return nil },
+	})
+	before := g.Settings().PriceSats
+
+	d := droverVer(1)
+	price := 99
+	d.Config.Settings.PriceSats = &price
+	d.SSHChanged = true
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: "/usr/bin/true", AllowSeconds: 30}
+	applyDrover(g, d)
+	if g.Settings().PriceSats != before {
+		t.Fatalf("config with a different helper was applied: price %d", g.Settings().PriceSats)
+	}
+	if live := g.LiveSSHGate(); live == nil || live.Helper != local || live.AllowSeconds != 60 {
+		t.Fatalf("helper changed: %+v", live)
+	}
+
+	d = droverVer(2)
+	d.Config.Settings.PriceSats = &price
+	d.SSHChanged = true
+	sshPrice := 7
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: local, AllowSeconds: 30, Price: &sshPrice}
+	applyDrover(g, d)
+	live := g.LiveSSHGate()
+	if g.Settings().PriceSats != 99 || live == nil || live.Helper != local || live.AllowSeconds != 30 || live.Price == nil || live.Price.BaseSats != 7 {
+		t.Fatalf("identical helper should apply price and duration: settings=%d ssh=%+v", g.Settings().PriceSats, live)
+	}
+
+	d = droverVer(3)
+	d.SSHChanged = true
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: local + "/", AllowSeconds: 15}
+	applyDrover(g, d)
+	live = g.LiveSSHGate()
+	if live == nil || live.Helper != local || live.AllowSeconds != 30 {
+		t.Fatalf("path trick applied: %+v", live)
+	}
+}
+
+func TestLegacyLastGoodKeepsPause(t *testing.T) {
+	local := "/usr/local/sbin/spikes402-ssh-allow"
+	g := applyGate(t, gate.Options{
+		SSHGate:  &gate.SSHGate{Helper: local, AllowSeconds: 60},
+		SSHAllow: func(string, int) error { return nil },
+	})
+	paused := true
+	d := droverVer(4)
+	d.Config.Settings.Paused = &paused
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: "/usr/bin/true", AllowSeconds: 30}
+	d = pinStoredSSH(g, d)
+	applyDrover(g, d)
+	if !g.Settings().Paused {
+		t.Fatal("legacy last-good pause was dropped")
+	}
+	if live := g.LiveSSHGate(); live == nil || live.Helper != local {
+		t.Fatalf("helper: %+v", live)
+	}
+}
+
+func TestPrudentIncompatibleAppliesCapsNeverLoosens(t *testing.T) {
+	g := applyGate(t, gate.Options{ChallengesPerMinute: 100})
+	d := droverVer(5)
+	d.Prudent = true
+	cpm := 10
+	d.Config.Settings.ChallengesPerMinute = &cpm
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: "/usr/bin/true"}
+	applyDrover(g, d)
+	if g.Settings().ChallengesPerMinute != 10 {
+		t.Fatalf("prudent cap: %d", g.Settings().ChallengesPerMinute)
+	}
+	s := g.Settings()
+	s.ChallengesPerMinute = 5
+	if err := g.UpdateSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	applyDrover(g, d)
+	if g.Settings().ChallengesPerMinute != 5 {
+		t.Fatalf("prudent loosened caps to %d", g.Settings().ChallengesPerMinute)
+	}
+}
+
+func TestHandlePullIncompatibleFailedAndPrudent(t *testing.T) {
+	g := apGate(t, gate.Autopilot{Mode: gate.AutopilotPause})
+	a, now := newAutopilot(g), time.Now()
+	st := handlePull(g, a, now, signed(1, false), nil, "")
+	inc := drover.Decision{Reason: "helper"}
+	err := drover.ErrIncompatible
+	for i := 0; i < 3; i++ {
+		st = handlePull(g, a, now, inc, err, st)
+	}
+	if st != "failed" || !a.lost || !g.Settings().Paused {
+		t.Fatalf("incompatible pulls: status %q lost=%v paused=%v", st, a.lost, g.Settings().Paused)
+	}
+
+	g2 := applyGate(t, gate.Options{ChallengesPerMinute: 100})
+	a2 := newAutopilot(g2)
+	pr := drover.Decision{Prudent: true, Reason: "expired"}
+	pr.Config.Version = 2
+	pr.Config.Settings.SSHGate = &drover.SSHGate{Helper: "/usr/bin/true"}
+	st = handlePull(g2, a2, now, pr, err, "ok")
+	if st != "prudent" || g2.Settings().ChallengesPerMinute != 10 {
+		t.Fatalf("expired incompatible: status %q cpm %d", st, g2.Settings().ChallengesPerMinute)
+	}
+}
+
+func TestDiscardMismatchedPendingSSH(t *testing.T) {
+	dir := t.TempDir()
+	st, err := drover.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := "/usr/local/sbin/spikes402-ssh-allow"
+	g := applyGate(t, gate.Options{
+		SSHGate:  &gate.SSHGate{Helper: local},
+		SSHAllow: func(string, int) error { return nil },
+	})
+	pending := `{"previous":{"helper":"/usr/bin/true","allow_seconds":60},"applied":{"helper":"/usr/bin/true","allow_seconds":30},"deadline":"2099-01-01T00:00:00Z","confirmed":false}`
+	if err := os.WriteFile(filepath.Join(dir, "ssh-gate-revert.json"), []byte(pending), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err = drover.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.PendingSSH(); !ok {
+		t.Fatal("pending not loaded")
+	}
+	discardMismatchedPendingSSH(st, g)
+	if _, ok := st.PendingSSH(); ok {
+		t.Fatal("mismatched pending revert kept")
+	}
+}
+
+func TestApplyDroverSSHGateNeedsLocal(t *testing.T) {
+	g := applyGate(t, gate.Options{})
+	d := droverVer(1)
+	price := 50
+	d.Config.Settings.PriceSats = &price
+	d.SSHChanged = true
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: "/usr/local/sbin/spikes402-ssh-allow", AllowSeconds: 30}
+	applyDrover(g, d)
+	if g.Settings().PriceSats == 50 {
+		t.Fatal("signed ssh_gate without a local helper was applied")
+	}
+	if g.LiveSSHGate() != nil {
+		t.Fatalf("ssh_gate enabled from Drover: %+v", g.LiveSSHGate())
 	}
 }
 

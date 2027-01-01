@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Security.** A signed Drover config can no longer choose
+  `ssh_gate.helper`. The helper runs privileged (directly or via
+  `sudo -n`), so it comes only from the local config file. A signed
+  config whose helper differs from the local path, including path
+  tricks, is rejected as a whole and the last good config stays.
+  Drover may still change `ssh_gate` price and `allow_seconds`, and
+  may turn the knock off. Enabling `ssh_gate` still needs the local
+  file. There is no signed field for sudo usage or helper arguments.
+  **Upgrade:** before upgrading, make sure every wall's local
+  `ssh_gate.helper` matches what Drover sends. Walls that got
+  `ssh_gate` only from Drover lose SSH knocking until a local helper
+  is set. A stored last-good config with a different helper still
+  applies its other settings (including a pause); prudent mode then
+  tightens the current caps and never loosens them.
 - Optional Lightning-only mode: `"pow_enabled": false` makes L402 the only
   way through on protected paths, MCP routes, login routes and the SSH
   gate. Default installs are unchanged. When an invoice cannot be issued,

@@ -14,8 +14,16 @@ import (
 )
 
 func startDroverLoop(c *drover.Client, g *gate.Gate, cfg *config.Config) {
+	discardMismatchedPendingSSH(c.Store(), g)
 	if last, ok := c.Store().LastGood(); ok {
-		applyDrover(g, c.Store().Unreachable())
+		d := c.Store().Unreachable()
+		if cfg != nil {
+			if err := cfg.CheckDroverSettings(last.Settings); err != nil {
+				log.Printf("drover: last good signed config v%d has an ssh_gate this wall will not run: %v (keeping local helper; applying the other stored settings)", last.Version, err)
+				d = pinStoredSSH(g, d)
+			}
+		}
+		applyDrover(g, d)
 		log.Printf("drover: loaded last good signed config v%d", last.Version)
 	}
 	if err := c.Register(); err != nil {
@@ -35,10 +43,10 @@ func runDroverLoop(c *drover.Client, g *gate.Gate, every time.Duration) {
 		every = time.Minute
 	}
 	running := 0
+	status := ""
 	if last, ok := c.Store().LastGood(); ok {
 		running = last.Version
 	}
-	status := ""
 	ap := newAutopilot(g)
 	go func() {
 		for now := range time.Tick(time.Minute) {
@@ -58,7 +66,7 @@ func runDroverLoop(c *drover.Client, g *gate.Gate, every time.Duration) {
 		status = handlePull(g, ap, time.Now(), d, err, status)
 		apMu.Unlock()
 		if gate, did := c.Store().TickRevert(time.Now()); did {
-			if err := g.SetSSHGate(toGateSSH(gate)); err != nil {
+			if err := g.SetSSHGate(toGateSSH(g, gate)); err != nil {
 				log.Printf("drover: ssh_gate revert: %v", err)
 			} else {
 				log.Print("drover: ssh_gate change reverted (not confirmed in time)")
@@ -82,7 +90,15 @@ func handlePull(g *gate.Gate, ap *autopilot, now time.Time, d drover.Decision, e
 	}
 	if errors.Is(err, drover.ErrIncompatible) {
 		log.Printf("drover: %v (keeping last good config)", err)
-		return status
+		if d.Prudent && status != "prudent" {
+			applyDrover(g, d)
+			ap.reassert()
+		}
+		ap.pulled(now, false, d.Prudent)
+		if d.Prudent {
+			return "prudent"
+		}
+		return "failed"
 	}
 	if d.Prudent && status != "prudent" {
 		applyDrover(g, d)
@@ -104,6 +120,11 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 	}
 	s := d.Config.Settings
 	if err := droverFitsWall(g, s); err != nil {
+		if d.Prudent {
+			applyPrudentCaps(g)
+			log.Printf("drover: prudent caps applied to current settings: %v", err)
+			return
+		}
 		log.Printf("drover: signed config ignored: %v", err)
 		return
 	}
@@ -158,7 +179,7 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 		log.Printf("drover: mcp ignored: %v", err)
 	}
 	if d.Prudent || d.SSHChanged {
-		if err := g.SetSSHGate(toGateSSH(s.SSHGate)); err != nil {
+		if err := g.SetSSHGate(toGateSSH(g, s.SSHGate)); err != nil {
 			log.Printf("drover: apply ssh_gate: %v", err)
 		}
 	}
@@ -183,9 +204,13 @@ func botPolicies(in map[string]drover.BotPolicy) (map[string]gate.Policy, error)
 	return out, nil
 }
 
-// droverFitsWall refuses a signed config that would leave a Lightning-only
-// wall with a proof-of-work-only setting. Nothing from that config is applied.
+// droverFitsWall refuses a signed config that this wall must not apply:
+// a helper path that is not the local one, or a Lightning-only wall left
+// with a proof-of-work-only setting. Nothing from that config is applied.
 func droverFitsWall(g *gate.Gate, s drover.Settings) error {
+	if err := sshHelperFitsWall(g, s); err != nil {
+		return err
+	}
 	if !g.PowDisabled() {
 		return nil
 	}
@@ -206,11 +231,80 @@ func droverFitsWall(g *gate.Gate, s drover.Settings) error {
 	return nil
 }
 
-func toGateSSH(g *drover.SSHGate) *gate.SSHGate {
+// sshHelperFitsWall refuses a signed ssh_gate that would run a helper
+// other than the one in the local config file.
+func sshHelperFitsWall(g *gate.Gate, s drover.Settings) error {
+	if s.SSHGate == nil {
+		return nil
+	}
+	local := g.LocalSSHHelper()
+	if local == "" {
+		return errors.New(`signed ssh_gate needs "ssh_gate" in the local config file (the helper is never taken from Drover)`)
+	}
+	if s.SSHGate.Helper != local {
+		return fmt.Errorf("signed ssh_gate.helper %q differs from the local config", s.SSHGate.Helper)
+	}
+	return nil
+}
+
+// applyPrudentCaps tightens the live challenge cap and never loosens it.
+func applyPrudentCaps(g *gate.Gate) {
+	live := g.Settings()
+	if live.ChallengesPerMinute > drover.PrudentChallengesPerMinute {
+		live.ChallengesPerMinute = drover.PrudentChallengesPerMinute
+		if err := g.UpdateSettings(live); err != nil {
+			log.Printf("drover: prudent caps: %v", err)
+		}
+	}
+}
+
+// pinStoredSSH rewrites a stored ssh_gate helper to the local path so
+// other last-good settings (pause, price) can still be applied. With no
+// local helper the stored ssh_gate is dropped and the knock stays off.
+func pinStoredSSH(g *gate.Gate, d drover.Decision) drover.Decision {
+	if d.Config.Settings.SSHGate == nil {
+		return d
+	}
+	local := g.LocalSSHHelper()
+	if local == "" {
+		d.Config.Settings.SSHGate = nil
+		d.SSHChanged = false
+		return d
+	}
+	cp := *d.Config.Settings.SSHGate
+	cp.Helper = local
+	d.Config.Settings.SSHGate = &cp
+	return d
+}
+
+func discardMismatchedPendingSSH(st *drover.Store, g *gate.Gate) {
+	p, ok := st.PendingSSH()
+	if !ok {
+		return
+	}
+	local := g.LocalSSHHelper()
+	bad := func(sg *drover.SSHGate) bool {
+		return sg != nil && sg.Helper != local
+	}
+	if local == "" || bad(p.Previous) || bad(p.Applied) {
+		log.Printf("drover: discarding pending ssh_gate revert whose helper is not the local one")
+		st.DiscardPending()
+	}
+}
+
+func toGateSSH(wall *gate.Gate, g *drover.SSHGate) *gate.SSHGate {
 	if g == nil {
 		return nil
 	}
-	out := &gate.SSHGate{Helper: g.Helper, AllowSeconds: g.AllowSeconds}
+	helper := g.Helper
+	if wall != nil {
+		if local := wall.LocalSSHHelper(); local != "" {
+			helper = local
+		} else {
+			return nil
+		}
+	}
+	out := &gate.SSHGate{Helper: helper, AllowSeconds: g.AllowSeconds}
 	if g.Price != nil {
 		out.Price = &gate.LoginPrice{BaseSats: int64(*g.Price)}
 	}
