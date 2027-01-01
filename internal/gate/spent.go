@@ -20,6 +20,8 @@ import (
 //
 // One exception, for payers: if the origin fails to answer (see release),
 // the token can be used again, a few times and only for a short while.
+// Proof-of-work is not given back after an origin error. A trailing-slash
+// redirect gives either credential back so the client can follow it.
 //
 // Keys are compact: 1 byte kind + 16-byte id. Expiry is stored as Unix
 // seconds. The public methods still take the same string ids as before.
