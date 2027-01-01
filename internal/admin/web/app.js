@@ -155,6 +155,8 @@ function renderCurrent(st) {
     ["Visitor IPs in monitor", s.visitor_ips], ["AI may apply changes", s.ai_can_apply ? "yes" : "no (propose only)"],
     ["Lightning backend", s.lightning_backend], ["Invoices created / failed", fmt(n.invoices_created) + " / " + fmt(n.invoice_failures)],
     ["Open invoices", fmt(st.gate.open_invoices)]];
+  if (s.protection_floor) list.push(["Protection floor", "on (config file only)"]);
+  if (st.floor_clamps) list.push(["Floor clamps", fmt(st.floor_clamps) + (st.last_floor_clamp && st.last_floor_clamp.length ? ": " + st.last_floor_clamp.join("; ") : "")]);
   if (n.last_error) list.push(["Last Lightning error", n.last_error + " (" + time(n.last_error_at) + ")"]);
   rows($("set-current"), list);
 }
@@ -380,8 +382,13 @@ $("set-form").addEventListener("submit", async (e) => {
     } else if (why.length && !confirm("This would reduce protection:\n\n- " + why.join("\n- ") + "\n\nApply it anyway?")) {
       return;
     }
-    fillSettings(await api("PUT", "/api/settings", ch));
-    msg("set-msg", "Applied and saved.", "ok");
+    const saved = await api("PUT", "/api/settings", ch);
+    fillSettings(saved);
+    if (saved.last_floor_clamp && saved.last_floor_clamp.length) {
+      msg("set-msg", "Applied and saved. Protection floor clamped: " + saved.last_floor_clamp.join("; "), "ok");
+    } else {
+      msg("set-msg", "Applied and saved.", "ok");
+    }
   } catch (err) {
     if (state.role !== "admin" && /propose it for the human admin/.test(err.message)) {
       try {

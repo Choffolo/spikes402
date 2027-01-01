@@ -28,6 +28,28 @@ type Settings struct {
 // PowDisabled reports whether this gate is Lightning-only.
 func (g *Gate) PowDisabled() bool { return g.opt.PowDisabled }
 
+// SetFloorOn records whether a local protection floor is configured.
+func (g *Gate) SetFloorOn(on bool) { g.floorOn = on }
+
+// NoteFloorClamp records that a change was clamped to the local floor.
+func (g *Gate) NoteFloorClamp(why []string) {
+	if len(why) == 0 {
+		return
+	}
+	g.floorMu.Lock()
+	g.floorClamps++
+	g.lastFloorClamp = append([]string(nil), why...)
+	g.floorMu.Unlock()
+}
+
+// FloorStatus is the floor flag and clamp counter, for the dashboard
+// and wall-status. No secrets.
+func (g *Gate) FloorStatus() (on bool, clamps uint64, last []string) {
+	g.floorMu.Lock()
+	defer g.floorMu.Unlock()
+	return g.floorOn, g.floorClamps, append([]string(nil), g.lastFloorClamp...)
+}
+
 // Settings returns the settings in force. Do not modify the Policies map.
 func (g *Gate) Settings() Settings { return *g.live.Load() }
 

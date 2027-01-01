@@ -9,7 +9,9 @@ and never holds client keys.
 The wall sends its own version (for example `v0.8.0`, or `dev` for a
 local build) when it registers and on every pull, so Drover can show
 which release each wall runs. It is the same `version` field Drover
-already accepts; nothing else is added to the requests.
+already accepts; nothing else is added to the JSON body. When a local
+`protection_floor` is set, the pull also sends `X-Spikes402-Floor`
+(see below). Older Drover servers ignore unknown headers.
 
 The client is off until `drover.url` is set.
 
@@ -138,6 +140,22 @@ with `autopilot` in the config file or the dashboard:
 Upgrade the walls before you send `settings.autopilot`: like
 `paused_pow_difficulty`, an older wall cannot verify a config that
 carries it and keeps its last good config.
+
+## Protection floor
+
+`protection_floor` is set in the wall's config file, not in a signed
+Drover config. When a signed config would go below the floor, the
+wall applies it and clamps each offending value to the floor (raise
+the price, re-add a protected path, keep slow mode, raise the
+slow-mode difficulty, force autopilot off `keep`, turn a `free` bot
+policy into `block`, cap `challenges_per_minute`). Each clamp is
+logged. The last good signed config is still recorded.
+
+The wall reports the floor on `POST /v1/config` as
+`X-Spikes402-Floor`, a compact canonical list such as
+`min_price_sats=5;protect=/premium/**;slow_mode=keep`. Keys are
+sorted. The floor holds no secrets. Drover is not required to read
+the header; the wall remains the enforcer.
 
 ## Lightning-only walls
 

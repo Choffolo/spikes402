@@ -84,12 +84,16 @@ func (g *Gate) serveWallStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := g.live.Load()
+	on, clamps, _ := g.FloorStatus()
 	body, _ := json.Marshal(struct {
 		Paused           bool   `json:"paused"`
 		PausedDifficulty int    `json:"paused_difficulty"`
 		PowEnabled       bool   `json:"pow_enabled"`
 		Version          string `json:"version"`
-	}{set.Paused, pausedParams(set, pow.Params{Algorithm: pow.SHA256d}).Difficulty, !g.opt.PowDisabled, version.String()})
+		FloorOn          bool   `json:"protection_floor,omitempty"`
+		FloorClamps      uint64 `json:"floor_clamps,omitempty"`
+		FloorClamped     bool   `json:"floor_clamped,omitempty"`
+	}{set.Paused, pausedParams(set, pow.Params{Algorithm: pow.SHA256d}).Difficulty, !g.opt.PowDisabled, version.String(), on, clamps, clamps > 0})
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("X-Content-Type-Options", "nosniff")

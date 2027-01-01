@@ -238,9 +238,16 @@ func main() {
 		PowDisabled: !cfg.PoWOn(),
 	})
 	mux.Handle("/", g)
+	if cfg.ProtectionFloor.On() {
+		g.SetFloorOn(true)
+		log.Printf("protection floor on")
+	}
 	if droverClient != nil {
 		droverClient.Allow = func(sc drover.SignedConfig) error {
 			return cfg.CheckDroverSettings(sc.Settings)
+		}
+		if h := cfg.ProtectionFloor.Header(); h != "" {
+			droverClient.FloorHeader = h
 		}
 		startDroverLoop(droverClient, g, cfg)
 	}

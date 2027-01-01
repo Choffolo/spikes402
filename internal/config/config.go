@@ -65,23 +65,27 @@ type Config struct {
 	// PowEnabled is proof-of-work as a way through. Nil or true (the
 	// default) keeps pay-or-PoW. False is Lightning-only: gated surfaces
 	// accept a payment and nothing else. Config file only.
-	PowEnabled           *bool     `json:"pow_enabled,omitempty"`
-	PowSecondsPerSat     float64   `json:"pow_seconds_per_sat"`     // CPU-core seconds of work per sat, default 10
-	PowDifficulty        int       `json:"pow_difficulty"`          // 0 = derived from price and pow_seconds_per_sat
-	PowAlgorithm         string    `json:"pow_algorithm"`           // "sha256d" (default) or "argon2id"
-	Argon2MemoryMiB      int       `json:"argon2_memory_mib"`       // argon2id memory per attempt, default 16
-	Argon2MaxMemoryMiB   int       `json:"argon2_max_memory_mib"`   // concurrent Argon2id checks, default 256
-	ChallengeTTLSeconds  int       `json:"challenge_ttl_seconds"`   // default 600
-	PassTTLSeconds       *int      `json:"pass_ttl_seconds"`        // default 10; 0 = no pass; max 60
-	ChallengesPerMinute  int       `json:"challenges_per_minute"`   // per client, default 30
-	MaxInvoicesPerMinute int       `json:"max_invoices_per_minute"` // all clients together, default 300
-	MaxPendingInvoices   int       `json:"max_pending_invoices"`    // default 10000
-	ClientIPHeader       string    `json:"client_ip_header"`        // e.g. "X-Forwarded-For", default "" (use the TCP address)
-	TrustedProxies       []string  `json:"trusted_proxies"`         // IPs/CIDRs allowed to set forwarding and client_ip_header
-	PreserveHost         bool      `json:"preserve_host"`           // send the public Host to the origin (trusted proxies only)
-	SecretKey            string    `json:"secret_key"`              // or env SPIKES402_SECRET_KEY
-	StateDir             string    `json:"state_dir"`               // spent tokens and withdrawal intents; default "<config dir>/state"
-	Lightning            Lightning `json:"lightning"`
+	PowEnabled *bool `json:"pow_enabled,omitempty"`
+	// ProtectionFloor is the minimum protection this wall accepts.
+	// Config file only: a signed Drover config and the dashboard cannot
+	// change it. Nil or empty means off.
+	ProtectionFloor      *ProtectionFloor `json:"protection_floor,omitempty"`
+	PowSecondsPerSat     float64          `json:"pow_seconds_per_sat"`     // CPU-core seconds of work per sat, default 10
+	PowDifficulty        int              `json:"pow_difficulty"`          // 0 = derived from price and pow_seconds_per_sat
+	PowAlgorithm         string           `json:"pow_algorithm"`           // "sha256d" (default) or "argon2id"
+	Argon2MemoryMiB      int              `json:"argon2_memory_mib"`       // argon2id memory per attempt, default 16
+	Argon2MaxMemoryMiB   int              `json:"argon2_max_memory_mib"`   // concurrent Argon2id checks, default 256
+	ChallengeTTLSeconds  int              `json:"challenge_ttl_seconds"`   // default 600
+	PassTTLSeconds       *int             `json:"pass_ttl_seconds"`        // default 10; 0 = no pass; max 60
+	ChallengesPerMinute  int              `json:"challenges_per_minute"`   // per client, default 30
+	MaxInvoicesPerMinute int              `json:"max_invoices_per_minute"` // all clients together, default 300
+	MaxPendingInvoices   int              `json:"max_pending_invoices"`    // default 10000
+	ClientIPHeader       string           `json:"client_ip_header"`        // e.g. "X-Forwarded-For", default "" (use the TCP address)
+	TrustedProxies       []string         `json:"trusted_proxies"`         // IPs/CIDRs allowed to set forwarding and client_ip_header
+	PreserveHost         bool             `json:"preserve_host"`           // send the public Host to the origin (trusted proxies only)
+	SecretKey            string           `json:"secret_key"`              // or env SPIKES402_SECRET_KEY
+	StateDir             string           `json:"state_dir"`               // spent tokens and withdrawal intents; default "<config dir>/state"
+	Lightning            Lightning        `json:"lightning"`
 
 	// Paused is slow mode: protected paths stay protected, no new invoices
 	// are created, and every puzzle is made at least PausedPoWDifficulty
@@ -204,7 +208,14 @@ func Load(file string) (*Config, error) {
 	if err := c.resolveStateDir(file); err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
-	return applyOverridesFile(&c, file)
+	n, err := applyOverridesFile(&c, file)
+	if err != nil {
+		return nil, err
+	}
+	if err := n.refuseBelowFloor(); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return n, nil
 }
 
 func (c *Config) resolveStateDir(configFile string) error {
@@ -472,6 +483,9 @@ func (c *Config) complete() error {
 		return err
 	}
 	if err := c.checkWithdraw(); err != nil {
+		return err
+	}
+	if err := c.checkFloor(); err != nil {
 		return err
 	}
 	return c.checkDangerous()
@@ -953,6 +967,8 @@ type Public struct {
 	VisitorIPs           string                 `json:"visitor_ips"`
 	WithdrawEnabled      bool                   `json:"withdraw_enabled"`
 	WithdrawDestination  string                 `json:"withdraw_destination,omitempty"`
+	ProtectionFloor      *ProtectionFloor       `json:"protection_floor,omitempty"` // config file only
+	LastFloorClamp       []string               `json:"last_floor_clamp,omitempty"`
 	Editable             []string               `json:"editable"`
 }
 
@@ -964,7 +980,7 @@ func (c *Config) Public() Public {
 		CurrentPoW: c.PoW(c.PriceSats), ChallengeTTLSeconds: c.ChallengeTTLSeconds, PassTTLSeconds: int(c.PassTTL() / time.Second), ChallengesPerMinute: c.ChallengesPerMinute,
 		MaxInvoicesPerMinute: c.MaxInvoicesPerMinute, MaxPendingInvoices: c.MaxPendingInvoices,
 		IdentifyBots: c.IdentifyBotsOn(), BotPolicies: c.BotPolicies, LightningBackend: c.Lightning.Backend,
-		PowEnabled: c.PoWOn(),
+		PowEnabled: c.PoWOn(), ProtectionFloor: c.ProtectionFloor,
 		AICanApply: c.Admin.AICanApply, VisitorIPs: c.Admin.VisitorIPs, WithdrawEnabled: c.Withdraw.Enabled,
 		Editable: []string{"price_sats", "prices", "protect", "pow_seconds_per_sat", "challenges_per_minute", "bot_policies", "paused", "paused_pow_difficulty", "autopilot"},
 	}

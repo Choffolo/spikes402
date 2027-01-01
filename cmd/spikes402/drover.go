@@ -13,7 +13,12 @@ import (
 	"github.com/Choffolo/spikes402/pow"
 )
 
+// droverCfg is the local config, used to clamp a signed change to the
+// protection floor. Tests that call applyDrover leave it nil.
+var droverCfg *config.Config
+
 func startDroverLoop(c *drover.Client, g *gate.Gate, cfg *config.Config) {
+	droverCfg = cfg
 	discardMismatchedPendingSSH(c.Store(), g)
 	if last, ok := c.Store().LastGood(); ok {
 		d := c.Store().Unreachable()
@@ -164,6 +169,16 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 			live.Policies = pols
 		}
 	}
+	if droverCfg != nil && droverCfg.ProtectionFloor.On() {
+		var why []string
+		live, why = config.ClampLive(droverCfg.ProtectionFloor, droverCfg.ProtectCaseSensitive, g.Settings().Paused, live)
+		for _, w := range why {
+			log.Printf("WARNING: protection_floor clamped signed config: %s", w)
+		}
+		if len(why) > 0 {
+			g.NoteFloorClamp(why)
+		}
+	}
 	if err := g.UpdateSettings(live); err != nil {
 		log.Printf("drover: apply settings: %v", err)
 	}
@@ -252,9 +267,19 @@ func applyPrudentCaps(g *gate.Gate) {
 	live := g.Settings()
 	if live.ChallengesPerMinute > drover.PrudentChallengesPerMinute {
 		live.ChallengesPerMinute = drover.PrudentChallengesPerMinute
-		if err := g.UpdateSettings(live); err != nil {
-			log.Printf("drover: prudent caps: %v", err)
+	}
+	if droverCfg != nil && droverCfg.ProtectionFloor.On() {
+		var why []string
+		live, why = config.ClampLive(droverCfg.ProtectionFloor, droverCfg.ProtectCaseSensitive, live.Paused, live)
+		for _, w := range why {
+			log.Printf("WARNING: protection_floor clamped prudent settings: %s", w)
 		}
+		if len(why) > 0 {
+			g.NoteFloorClamp(why)
+		}
+	}
+	if err := g.UpdateSettings(live); err != nil {
+		log.Printf("drover: prudent caps: %v", err)
 	}
 }
 

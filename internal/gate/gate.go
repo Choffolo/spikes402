@@ -202,6 +202,11 @@ type Gate struct {
 
 	nodeLog  rateLog // why no invoice was offered
 	classLog rateLog // bot classifications
+
+	floorMu        sync.Mutex
+	floorOn        bool
+	floorClamps    uint64
+	lastFloorClamp []string
 }
 
 // New returns a Gate. It panics on programmer errors; validate user

@@ -134,6 +134,7 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `protect` | Path patterns that require payment. `"/premium/**"` = everything under `/premium`; other patterns use [glob syntax](https://pkg.go.dev/path#Match), e.g. `"/*.pdf"`. See [Path matching](#path-matching) | required |
 | `protect_case_sensitive` | Match `protect` patterns with exact letter case. Off by default, because many websites serve `/Premium` like `/premium` | `false` |
 | `pow_enabled` | Proof-of-work as a way through. `false` is [Lightning-only mode](#lightning-only-mode): gated paths, MCP, login and SSH accept a payment and nothing else. Config file only (shown read-only on the dashboard). Incompatible with `wall_mode: "pow_first"`, `bot_policies` action `pow-only`, and `autopilot.mode` `pause` or `adapt` | `true` |
+| `protection_floor` | Optional minimum protection. Config file only. See [Protection floor](#protection-floor) | off |
 | `pow_seconds_per_sat` | How much work replaces one sat: seconds of one CPU core (see [Proof-of-work pricing](#proof-of-work-pricing)). Values below 1 are refused unless `unsafe_allow_dangerous_config` is set. Example configs use `5` with `price_sats: 2`, which is the same puzzle as 1 sat at this default. Unused when `pow_enabled` is `false` | `10` |
 | `pow_difficulty` | Leading zero bits for the puzzle. `0` = derive from the price and `pow_seconds_per_sat` | `0` |
 | `pow_algorithm` | `"sha256d"` or `"argon2id"` (memory-hard, see [Argon2id](#argon2id-memory-hard-proof-of-work)) | `"sha256d"` |
@@ -175,6 +176,35 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `lightning.phoenixd_password` | phoenixd *limited-access* password. Better set via `PHOENIXD_PASSWORD` | — |
 
 Unknown keys are rejected, so typos are caught at start-up.
+
+## Protection floor
+
+Optional, off by default, and set only in the config file (like
+`pow_enabled`). A signed Drover config, the dashboard, or the admin
+API cannot change the floor. A change that would put the wall below
+the floor is still applied, but each offending value is clamped to
+the floor and a warning is logged. The dashboard shows what was
+clamped. The floor is absolute: small steps cannot walk protection
+down past it.
+
+```json
+"protection_floor": {
+  "min_price_sats": 5,
+  "protect": ["/premium/**"],
+  "slow_mode": "keep",
+  "min_paused_pow_difficulty": 32,
+  "link_loss": "slow",
+  "no_free_bots": true,
+  "max_challenges_per_minute": 30
+}
+```
+
+Every key is optional. `slow_mode: "keep"` means that once slow mode
+is on, a remote or dashboard change cannot turn it off. `link_loss:
+"slow"` means autopilot cannot be `keep`. `no_free_bots` turns a
+`free` bot policy into `block`. Startup refuses a floor that cannot
+hold, for example `link_loss: "slow"` with `pow_enabled: false`, or
+settings already below the floor.
 
 ## Lightning-only mode
 
