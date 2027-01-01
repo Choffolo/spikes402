@@ -3,6 +3,7 @@
 package gate
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -14,6 +15,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -451,10 +453,14 @@ func pausedParams(set *Settings, p pow.Params) pow.Params {
 }
 
 // deliver sends a redeemed request to the origin. If the origin cannot answer
-// (a transport error or a 5xx status, so nothing was delivered) a GET or HEAD
-// gives the token back for a few more tries (see spentSet.release): a payer
-// should not lose a payment to a hiccup of the site. Other methods may have
-// changed something at the origin, so they never get a second try.
+// (a transport error or a 5xx status) a GET or HEAD paid with Lightning gives
+// the token back for a few more tries (see spentSet.release), but only when
+// no response byte has yet been written to the client: a payer should not
+// lose a payment to a hiccup of the site. Proof-of-work is consumed on the
+// first try. A 3xx that only adds or removes a trailing slash also gives the
+// credential back, so the client can follow it without paying twice. Other
+// methods may have changed something at the origin, so they never get a
+// second try.
 func (g *Gate) deliver(w http.ResponseWriter, r *http.Request, id, hash, scheme string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		g.opt.Next.ServeHTTP(w, r)
@@ -462,11 +468,20 @@ func (g *Gate) deliver(w http.ResponseWriter, r *http.Request, id, hash, scheme 
 	}
 	rec := &statusRecorder{ResponseWriter: w}
 	g.opt.Next.ServeHTTP(rec, r)
-	if rec.status >= 500 {
-		g.spent.release(spentKey(scheme, id), g.now())
-		if hash != "" && !strings.EqualFold(scheme, "PoW") {
-			g.spent.release(payHashKey(hash), g.now())
-		}
+	paid := !strings.EqualFold(scheme, "PoW")
+	switch {
+	case rec.slashRedirect(r):
+		g.releaseCredential(scheme, id, hash, paid)
+	case paid && rec.status >= 500 && !rec.wrote:
+		g.releaseCredential(scheme, id, hash, paid)
+	}
+	rec.flushDelay()
+}
+
+func (g *Gate) releaseCredential(scheme, id, hash string, paid bool) {
+	g.spent.release(spentKey(scheme, id), g.now())
+	if paid && hash != "" {
+		g.spent.release(payHashKey(hash), g.now())
 	}
 }
 
@@ -510,17 +525,128 @@ func (w *cacheControlWriter) Write(p []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the real writer (flushing).
 func (w *cacheControlWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// statusRecorder remembers the status code the origin answered with.
+// delay5xxBody is how much of a 5xx body deliver will hold so a Lightning
+// refund can happen before any byte is written to the client. A larger
+// body is streamed, and then the payment is not given back.
+const delay5xxBody = 64 << 10
+
+// statusRecorder remembers the status code the origin answered with, and
+// whether any body byte has been written to the client. A 5xx is held
+// until deliver decides whether to give a Lightning payment back.
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status   int
+	wrote    bool // a body byte reached the client
+	delay    bool
+	flushed  bool
+	buf      bytes.Buffer
+	location string
 }
 
 func (s *statusRecorder) WriteHeader(code int) {
-	if s.status == 0 && code >= 200 { // ignore 1xx
+	if code < 200 {
+		s.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if s.status == 0 {
 		s.status = code
+		s.location = s.Header().Get("Location")
+		if code >= 500 {
+			s.delay = true
+			return
+		}
+	}
+	if s.delay {
+		return
 	}
 	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	if s.status == 0 {
+		s.WriteHeader(http.StatusOK)
+	}
+	if s.delay && !s.flushed {
+		if s.buf.Len()+len(p) > delay5xxBody {
+			s.flushDelay()
+		} else {
+			return s.buf.Write(p)
+		}
+	}
+	n, err := s.ResponseWriter.Write(p)
+	if n > 0 {
+		s.wrote = true
+	}
+	return n, err
+}
+
+func (s *statusRecorder) flushDelay() {
+	if !s.delay || s.flushed {
+		return
+	}
+	s.flushed = true
+	s.delay = false
+	code := s.status
+	if code == 0 {
+		code = http.StatusOK
+	}
+	s.ResponseWriter.WriteHeader(code)
+	if s.buf.Len() > 0 {
+		n, _ := s.ResponseWriter.Write(s.buf.Bytes())
+		if n > 0 {
+			s.wrote = true
+		}
+		s.buf.Reset()
+	}
+}
+
+func (s *statusRecorder) Flush() {
+	s.flushDelay()
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+		return
+	}
+	if u, ok := s.ResponseWriter.(interface{ Unwrap() http.ResponseWriter }); ok {
+		if f, ok := u.Unwrap().(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+}
+
+// slashRedirect reports a 3xx whose Location is the same path with only a
+// trailing slash added or removed (same query, same host or a relative URL).
+func (s *statusRecorder) slashRedirect(r *http.Request) bool {
+	if s.status < 300 || s.status >= 400 || s.location == "" {
+		return false
+	}
+	loc, err := url.Parse(s.location)
+	if err != nil {
+		return false
+	}
+	if loc.Host != "" && !strings.EqualFold(loc.Host, r.Host) {
+		return false
+	}
+	if loc.RawQuery != r.URL.RawQuery {
+		return false
+	}
+	from, to := r.URL.EscapedPath(), loc.EscapedPath()
+	if to == "" {
+		to = from
+	}
+	if from == to {
+		return false
+	}
+	return slashlessPath(from) == slashlessPath(to)
+}
+
+func slashlessPath(p string) string {
+	if len(p) > 1 {
+		return strings.TrimSuffix(p, "/")
+	}
+	if p == "" {
+		return "/"
+	}
+	return p
 }
 
 // Unwrap lets http.ResponseController reach the real writer (flushing).
@@ -604,6 +730,9 @@ func (g *Gate) pathPrice(p string, set *Settings) int64 {
 
 // resource is what a token is bound to (as a hash): the method and the
 // full path with query string. A token for one page cannot unlock another.
+// A trailing slash is ignored, so /premium and /premium/ are the same
+// resource: origins commonly redirect one to the other. Other path
+// differences still bind separately.
 // The request Host is not part of the binding: a client can set Host to
 // anything, so binding to it would let them mint or redeem a token for a
 // host they chose. Use a configured public host if a site ever needs
@@ -616,7 +745,19 @@ func resource(r *http.Request) string {
 	if s, ok := r.Context().Value(mcpCtxResource).(string); ok && s != "" {
 		return s
 	}
-	return r.Method + " " + r.URL.RequestURI()
+	return r.Method + " " + resourceTarget(r.URL)
+}
+
+// resourceTarget is RequestURI with a trailing slash stripped from the path
+// (except for "/"). The query string is kept as sent.
+func resourceTarget(u *url.URL) string {
+	uri := u.RequestURI()
+	path, query, hasQuery := strings.Cut(uri, "?")
+	path = slashlessPath(path)
+	if hasQuery {
+		return path + "?" + query
+	}
+	return path
 }
 
 var (
@@ -672,7 +813,7 @@ func (g *Gate) redeem(r *http.Request, auth string, price int64) (claims, error)
 // spendPaid spends a paid token and its payment hash, for the token's
 // lifetime: a node that handed out one payment hash twice must not let
 // one preimage redeem two tokens. Both are given back together after an
-// origin failure (see deliver).
+// origin failure, if nothing was written to the client yet (see deliver).
 func (g *Gate) spendPaid(c claims) error {
 	now, exp := g.now(), time.Unix(c.Expires, 0)
 	if g.spent.has(payHashKey(c.PaymentHash)) && !g.spent.has(spentKey("L402", c.ID)) {

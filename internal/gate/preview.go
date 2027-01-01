@@ -28,8 +28,9 @@ const (
 // Limits of the teaser. They are fixed on purpose: the preview is a
 // deliberate leak of a few words, never a way to read a page for free.
 const (
-	DefaultPreviewChars = 300
-	MaxPreviewChars     = 1000
+	DefaultPreviewChars   = 300
+	MaxPreviewChars       = 1000
+	PreviewExcerptPercent = 10 // excerpt is at most this share of the page text
 
 	previewMaxBody  = 256 << 10 // bytes read from the origin
 	previewMaxToken = 20000     // HTML tokens looked at
@@ -305,12 +306,10 @@ func extractPreview(doc []byte, rule PreviewRule) *Preview {
 	var paras []string
 	var para strings.Builder
 	var inTitle, inP bool
-	skip, total := 0, 0
-	maxChars := rule.chars()
+	skip := 0
 	flush := func() { // end of a paragraph, closed or not
-		if s := cleanText(para.String(), maxChars); inP && s != "" {
+		if s := cleanText(para.String(), previewMaxBody); inP && s != "" {
 			paras = append(paras, s)
-			total += len(s)
 		}
 		inP = false
 		para.Reset()
@@ -385,9 +384,6 @@ func extractPreview(doc []byte, rule PreviewRule) *Preview {
 				skip--
 			}
 		}
-		if rule.Mode == PreviewExcerpt && total >= maxChars {
-			break
-		}
 	}
 
 	p := &Preview{
@@ -395,12 +391,24 @@ func extractPreview(doc []byte, rule PreviewRule) *Preview {
 		Description: cleanText(first(desc, ogDesc), previewDescMax),
 	}
 	if rule.Mode == PreviewExcerpt {
-		p.Excerpt = cleanText(strings.Join(paras, " "), maxChars)
+		full := cleanText(strings.Join(paras, " "), previewMaxBody)
+		p.Excerpt = cleanText(full, excerptLimit(full, rule.chars()))
 	}
 	if *p == (Preview{}) {
 		return nil
 	}
 	return p
+}
+
+// excerptLimit is the excerpt cap: max_chars (or the default), and never
+// more than PreviewExcerptPercent of the page text.
+func excerptLimit(full string, maxChars int) int {
+	n := utf8.RuneCountInString(full)
+	share := n * PreviewExcerptPercent / 100
+	if share < maxChars {
+		return share
+	}
+	return maxChars
 }
 
 func first(a, b string) string {
@@ -431,6 +439,9 @@ func cleanText(s string, limit int) string {
 		return r
 	}, s)
 	s = strings.Join(strings.Fields(s), " ")
+	if limit <= 0 {
+		return ""
+	}
 	if utf8.RuneCountInString(s) <= limit {
 		return s
 	}

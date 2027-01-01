@@ -375,8 +375,8 @@ func startAdmin(cfg *config.Config, configFile string, g *gate.Gate, monitor *ad
 // originProxy forwards requests to the website. Idle connections are kept
 // so a burst does not open a new TCP connection for every request. Timeouts
 // stop a slow or hanging origin from holding a client (and a paid token)
-// indefinitely: the proxy answers 502, and a GET/HEAD can retry the token
-// (see gate.deliver).
+// indefinitely: the proxy answers 502, and a GET/HEAD paid with Lightning
+// can retry the token if nothing was written yet (see gate.deliver).
 func originProxy(origin *url.URL) *httputil.ReverseProxy {
 	return newOriginProxy(origin, originOpt{})
 }

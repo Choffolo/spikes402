@@ -77,9 +77,12 @@ func TestExtractPreviewSanitizes(t *testing.T) {
 	if p.Description != "A alert(1) teaser" {
 		t.Errorf("description %q", p.Description)
 	}
-	want := "First paragraph, with a break. Second paragraph of text. Third paragraph, left open"
-	if p.Excerpt != want {
-		t.Errorf("excerpt %q, want %q", p.Excerpt, want)
+	full := "First paragraph, with a break. Second paragraph of text. Third paragraph, left open"
+	if utf8.RuneCountInString(p.Excerpt) > utf8.RuneCountInString(full)/10 {
+		t.Errorf("excerpt %q is more than 10%% of %q", p.Excerpt, full)
+	}
+	if p.Excerpt == "" || !strings.HasPrefix(full, strings.TrimSuffix(p.Excerpt, "…")) {
+		t.Errorf("excerpt %q, want a prefix of %q", p.Excerpt, full)
 	}
 }
 
@@ -121,6 +124,39 @@ func TestExtractPreviewModesAndCaps(t *testing.T) {
 	}
 }
 
+func TestExtractPreviewExcerptShare(t *testing.T) {
+	short := "<title>T</title><body>" +
+		"<p>A retriever with a spiked collar is still a retriever. It stays gentle with everyone who comes in peace. The collar does not make it dangerous, it makes it too expensive to attack: the wolf bites once and gets hurt.</p>" +
+		"<p>Spikes402 does the same for a website. Readers and well-behaved clients pass without noticing. A scraper that wants to take everything for free has to bring something real: a few sats, or some electricity. Cheap for one page, ruinous for millions.</p>" +
+		"<p>You got here by paying or by working, once, for this one page. That is the whole idea.</p>" +
+		"<p>Back to the home page</p></body>"
+	p := extractPreview([]byte(short), excerptRule(0))
+	if p == nil || p.Excerpt == "" {
+		t.Fatal("no excerpt on a short page")
+	}
+	plain := "A retriever with a spiked collar is still a retriever. It stays gentle with everyone who comes in peace. The collar does not make it dangerous, it makes it too expensive to attack: the wolf bites once and gets hurt. Spikes402 does the same for a website. Readers and well-behaved clients pass without noticing. A scraper that wants to take everything for free has to bring something real: a few sats, or some electricity. Cheap for one page, ruinous for millions. You got here by paying or by working, once, for this one page. That is the whole idea. Back to the home page"
+	limit := utf8.RuneCountInString(plain) * 10 / 100
+	if n := utf8.RuneCountInString(strings.TrimSuffix(p.Excerpt, "…")); n > limit {
+		t.Errorf("short page excerpt %d runes, 10%% of %d is %d", n, utf8.RuneCountInString(plain), limit)
+	}
+	if utf8.RuneCountInString(p.Excerpt) > DefaultPreviewChars+1 {
+		t.Errorf("short page excerpt exceeded max_chars: %d", utf8.RuneCountInString(p.Excerpt))
+	}
+
+	long := "<title>T</title><body>" + strings.Repeat("<p>"+strings.Repeat("word ", 50)+"</p>", 40)
+	p = extractPreview([]byte(long), excerptRule(0))
+	if p == nil {
+		t.Fatal("no excerpt on a long page")
+	}
+	if n := utf8.RuneCountInString(p.Excerpt); n > DefaultPreviewChars+1 {
+		t.Errorf("long page excerpt %d runes, cap %d", n, DefaultPreviewChars)
+	}
+	p = extractPreview([]byte(long), excerptRule(50))
+	if n := utf8.RuneCountInString(p.Excerpt); n > 51 {
+		t.Errorf("long page excerpt %d runes with max_chars=50", n)
+	}
+}
+
 func TestPreviewOnThe402Page(t *testing.T) {
 	f, _ := previewFixture(t, evilPage, excerptRule(0))
 	rec := f.get("/premium/article?secret=1", "", "text/html")
@@ -131,7 +167,7 @@ func TestPreviewOnThe402Page(t *testing.T) {
 	for _, want := range []string{
 		"<title>Secret &amp; Report · 402 Payment Required",
 		`<meta name="description" content="A alert(1) teaser">`,
-		"<article>", "First paragraph, with a break",
+		"<article>", "First…",
 		"This page costs", // the wall is still there
 		"A taste of what is behind the energy wall.",
 	} {

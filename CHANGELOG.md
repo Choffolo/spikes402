@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A Lightning payment is given back after an origin error only when no
+  response byte has yet been written to the client. Proof-of-work is
+  consumed on the first try.
+- A trailing-slash redirect no longer uses up the credential for that
+  page. The credential still unlocks only that resource.
+- The 402 excerpt is at most 10% of the page text, and never longer than
+  `max_chars`.
+
 ## 0.9.0 - 2027-01-01
 
 - Optional local `protection_floor` (off by default, config file only).

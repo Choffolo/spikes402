@@ -165,7 +165,7 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `price_sats` | Default price of one request, in satoshis (used when no `prices` rule matches) | required, ≥ 1, at most 1,000,000 |
 | `prices` | Optional list of `{ "pattern", "price_sats" }` rules. Same pattern syntax and canonical path as `protect`. **The first matching rule wins**; put more specific patterns first. Unmatched protected paths use `price_sats`. | `[]` |
 | `surge` | Optional demand-based price multiplier, **off by default**. See [Dynamic pricing](#dynamic-pricing-optional-off-by-default). Config file only (not a dashboard control) | off |
-| `previews` | Optional list of `{ "pattern", "mode", "max_chars" }` rules that show a teaser of the page on its 402 page, see [The 402 page](#the-402-page-for-people). `mode`: `"none"`, `"title"` (title and meta description) or `"excerpt"` (also the first `max_chars` characters, default 300, at most 1000). Same patterns as `protect`; **the first matching rule wins**. Config file only | `[]` = no teaser |
+| `previews` | Optional list of `{ "pattern", "mode", "max_chars" }` rules that show a teaser of the page on its 402 page, see [The 402 page](#the-402-page-for-people). `mode`: `"none"`, `"title"` (title and meta description) or `"excerpt"` (also the first `max_chars` characters, default 300, at most 1000, and never more than 10% of the page text). Same patterns as `protect`; **the first matching rule wins**. Config file only | `[]` = no teaser |
 | `wall_mode` | 402 page layout. Omitted is the default two-door page (pay and puzzle side by side). `"pow_first"` starts the puzzle automatically (unless the visitor prefers reduced motion) and offers Lightning under “Tired of waiting? Pay this →”. The invoice is still created when the page is served. Refused when `pow_enabled` is `false`. Config file only | omitted |
 | `login_routes` | Login endpoints where every attempt costs an Argon2id proof-of-work that grows with each failure; see [Login protection](#login-protection). With `pow_enabled: false`, login is Lightning only and needs `login_price`. Config file only | `[]` |
 | `login_surge_failures_per_minute` | Failed logins per minute, site-wide, that add one and two levels for everyone. Two increasing counts. Config file only | `[100, 1000]` |
@@ -331,7 +331,9 @@ web server sits behind Spikes402. So:
   ```
 
   The signed L402 token records the price it was issued for, and is bound to
-  the exact method and URL. If you raise a price, an invoice that was already
+  the method and URL. A trailing slash is ignored (`/premium` and `/premium/`
+  are the same resource); any other path or query difference is a different
+  resource. If you raise a price, an invoice that was already
   paid is still honoured at the old price until its token expires
   (`challenge_ttl_seconds`). A proof-of-work token is not: its difficulty was
   set for the old price, so it must cover the new one.
@@ -1063,8 +1065,8 @@ description and, in `excerpt` mode, the first paragraphs, and shows that on
 the 402 page and in a `preview` field of the JSON answer. Everybody sees the
 same teaser, bots included. The text is plain: markup, scripts, control and
 invisible characters and angle brackets are removed, and it is escaped again
-on output. It is capped (title 150, description 300, excerpt `max_chars`) and cut
-at a word. Your website is protected from the feature: only a 200 `text/html` answer
+on output. It is capped (title 150, description 300, excerpt `max_chars`, and
+at most 10% of the page text) and cut at a word. Your website is protected from the feature: only a 200 `text/html` answer
 counts, at most 256 KiB are read, a fetch times out after 3 s, results are
 cached for 5 minutes (failures for 1 minute, 256 pages at most), at most 2
 fetches run at once and 60 per minute in total; beyond that the page has no teaser.
@@ -1712,9 +1714,11 @@ bin/spikes-bot -sign -serve-directory 127.0.0.1:8403 http://localhost:8402/premi
   warm-up after each restart (they are not saved to disk). See
   [Dynamic pricing](#dynamic-pricing-optional-off-by-default).
 - If your website fails to answer (a 5xx status or no answer) for a GET or HEAD
-  that carried a valid proof, the same proof can be sent again: up to 3 times
-  within 30 seconds, and it is delivered at most once. Other methods get no
-  second try.
+  that carried a Lightning payment, the same payment can be sent again: up to
+  3 times within 30 seconds, only if no response byte has yet been written to
+  the client, and it is delivered at most once. A proof-of-work solution is
+  consumed on the first try. A redirect that only adds or removes a trailing
+  slash does not consume the credential. Other methods get no second try.
 - Spent tokens are remembered in memory (about **128 MiB** at the cap of
   1,000,000 unexpired tokens, ~134 bytes per entry) and, when `secret_key`
   is set, also on disk in `state_dir` so a restart cannot replay them.

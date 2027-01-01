@@ -323,6 +323,151 @@ func TestDeadOriginGivesTokenBack(t *testing.T) {
 	}
 }
 
+func TestPoWIsNotRefundedOnOriginError(t *testing.T) {
+	f := newFixture(t)
+	calls := originCounter(t, f, func(int) int { return http.StatusBadGateway })
+	auth := solve(t, f.challenge(t, "/premium/a"))
+	if rec := f.get("/premium/a", auth, ""); rec.Code != http.StatusBadGateway {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	if rec := f.get("/premium/a", auth, ""); rec.Code != http.StatusPaymentRequired || !strings.Contains(rec.Body.String(), errReplay.Error()) {
+		t.Fatalf("PoW retry after origin error: %d %q", rec.Code, rec.Body.String())
+	}
+	if *calls != 1 {
+		t.Fatalf("origin called %d times, want 1", *calls)
+	}
+}
+
+func TestLightningRefundOnlyBeforeFirstByte(t *testing.T) {
+	f := newFixture(t)
+	f.gate.opt.Next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	auth := f.pay(t, f.challenge(t, "/premium/a"))
+	if rec := f.get("/premium/a", auth, ""); rec.Code != http.StatusBadGateway {
+		t.Fatalf("empty 5xx: %d", rec.Code)
+	}
+	f.gate.opt.Next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("content of " + r.URL.Path))
+	})
+	if rec := f.get("/premium/a", auth, ""); rec.Code != http.StatusOK {
+		t.Fatalf("retry after empty 5xx: %d", rec.Code)
+	}
+
+	f = newFixture(t)
+	calls := originCounter(t, f, func(int) int { return 0 })
+	f.gate.opt.Next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*calls++
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte("partial"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	})
+	auth = f.pay(t, f.challenge(t, "/premium/a"))
+	if rec := f.get("/premium/a", auth, ""); rec.Code != http.StatusInternalServerError || rec.Body.String() != "partial" {
+		t.Fatalf("5xx with body: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := f.get("/premium/a", auth, ""); rec.Code != http.StatusPaymentRequired || !strings.Contains(rec.Body.String(), errReplay.Error()) {
+		t.Fatalf("retry after 5xx body: %d %q", rec.Code, rec.Body.String())
+	}
+	if *calls != 1 {
+		t.Fatalf("origin called %d times after a written 5xx, want 1", *calls)
+	}
+}
+
+func TestTrailingSlashRedirectKeepsCredential(t *testing.T) {
+	redirectOrigin := func(f *fixture) *int {
+		n := 0
+		f.gate.opt.Next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n++
+			if r.URL.Path == "/premium" {
+				http.Redirect(w, r, "/premium/", http.StatusMovedPermanently)
+				return
+			}
+			if r.URL.Path == "/premium/" {
+				w.Write([]byte("premium home"))
+				return
+			}
+			w.Write([]byte("content of " + r.URL.Path))
+		})
+		return &n
+	}
+
+	for _, kind := range []string{"pay", "pow"} {
+		f := newFixture(t)
+		calls := redirectOrigin(f)
+		var auth string
+		if kind == "pay" {
+			auth = f.pay(t, f.challenge(t, "/premium"))
+		} else {
+			auth = solve(t, f.challenge(t, "/premium"))
+		}
+		rec := f.get("/premium", auth, "")
+		if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "/premium/" {
+			t.Fatalf("%s redirect: %d %q", kind, rec.Code, rec.Header().Get("Location"))
+		}
+		if rec := f.get("/premium/", auth, ""); rec.Code != http.StatusOK || rec.Body.String() != "premium home" {
+			t.Fatalf("%s after slash redirect: %d %q (origin calls %d)", kind, rec.Code, rec.Body.String(), *calls)
+		}
+		if rec := f.get("/premium/", auth, ""); rec.Code != http.StatusPaymentRequired {
+			t.Fatalf("%s reused after delivery: %d", kind, rec.Code)
+		}
+	}
+
+	// A credential for one path must not unlock another, including a child path.
+	f := newFixture(t)
+	redirectOrigin(f)
+	auth := f.pay(t, f.challenge(t, "/premium"))
+	f.get("/premium", auth, "")
+	if rec := f.get("/premium/a", auth, ""); rec.Code != http.StatusPaymentRequired || !strings.Contains(rec.Body.String(), errWrongTarget.Error()) {
+		t.Fatalf("cross-path reuse: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := f.get("/other", auth, ""); rec.Code != http.StatusOK && rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("unprotected /other: %d", rec.Code)
+	}
+
+	// Binding is symmetric: a token minted for the slashed path unlocks the bare path.
+	f = newFixture(t)
+	redirectOrigin(f)
+	auth = f.pay(t, f.challenge(t, "/premium/"))
+	if rec := f.get("/premium", auth, ""); rec.Code != http.StatusMovedPermanently {
+		t.Fatalf("slashed token on bare path: %d", rec.Code)
+	}
+	if rec := f.get("/premium/", auth, ""); rec.Code != http.StatusOK {
+		t.Fatalf("slashed token after redirect: %d", rec.Code)
+	}
+
+	// A pass issued for /premium must open /premium/ as well.
+	f = newFixture(t)
+	redirectOrigin(f)
+	auth = f.pay(t, f.challenge(t, "/premium"))
+	rec := f.send("GET", "/premium", map[string]string{"Authorization": auth, RedeemHeader: "cookie"})
+	pass := cookieNamed(rec, passPrefix)
+	if rec.Code != http.StatusNoContent || pass == nil {
+		t.Fatalf("pass: %d %+v", rec.Code, pass)
+	}
+	if rec := f.send("GET", "/premium/", nil, pass); rec.Code != http.StatusOK || rec.Body.String() != "premium home" {
+		t.Fatalf("pass on slashed path: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := f.send("GET", "/premium/a", nil, pass); rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("pass reused on another path: %d", rec.Code)
+	}
+
+	// An unrelated 3xx still consumes the credential.
+	f = newFixture(t)
+	f.gate.opt.Next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/premium/a", http.StatusFound)
+	})
+	auth = f.pay(t, f.challenge(t, "/premium"))
+	if rec := f.get("/premium", auth, ""); rec.Code != http.StatusFound {
+		t.Fatalf("other redirect: %d", rec.Code)
+	}
+	if rec := f.get("/premium", auth, ""); rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("credential survived a non-slash redirect: %d", rec.Code)
+	}
+}
+
 func TestSpentSetRelease(t *testing.T) {
 	s := newSpentSet()
 	now := time.Unix(0, 0)
