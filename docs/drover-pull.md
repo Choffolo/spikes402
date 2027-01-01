@@ -152,9 +152,10 @@ slow-mode difficulty and autopilot `min_bits`, force autopilot off
 `challenges_per_minute`, raise `ssh_gate.price`). Each clamp is
 logged. The last good signed config is still recorded.
 `pow_seconds_per_sat` is not covered by the floor.
-`slow_mode: "keep"` means autopilot restore never unpauses. Every
-pause in force when the link returns stays until a local admin
-unpauses; a signed `paused: false` is clamped as usual.
+`slow_mode: "keep"` means autopilot restore never unpauses. Ending
+slow mode requires editing the local config file (or removing the
+saved dashboard override) and restarting the wall. A signed
+`paused: false` is clamped as usual.
 An SSH confirm-or-revert restores the previous `ssh_gate` only after
 the price is clamped to the floor.
 

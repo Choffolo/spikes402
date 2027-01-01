@@ -201,8 +201,9 @@ down past it.
 
 Every key is optional. `slow_mode: "keep"` means that once slow mode
 is on, a remote or dashboard change cannot turn it off. Autopilot
-restore never unpauses: every pause in force when the link returns
-stays until a local admin unpauses. `link_loss:
+restore never unpauses. Ending slow mode requires editing the local
+config file (or removing the saved dashboard override) and restarting
+the wall. `link_loss:
 "slow"` means autopilot cannot be `keep`. `no_free_bots` turns a
 `free` bot policy into `block`. When `min_price_sats` is set, an
 `ssh_gate.price` below that minimum is raised to it, and a missing
