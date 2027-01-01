@@ -431,6 +431,64 @@ func TestApplyDroverLightningOnlyRejectsPoWSettings(t *testing.T) {
 	}
 }
 
+func TestApplyDroverSSHHelperPinned(t *testing.T) {
+	local := "/usr/local/sbin/spikes402-ssh-allow"
+	g := applyGate(t, gate.Options{
+		SSHGate:  &gate.SSHGate{Helper: local, AllowSeconds: 60},
+		SSHAllow: func(string, int) error { return nil },
+	})
+	before := g.Settings().PriceSats
+
+	d := droverVer(1)
+	price := 99
+	d.Config.Settings.PriceSats = &price
+	d.SSHChanged = true
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: "/usr/bin/true", AllowSeconds: 30}
+	applyDrover(g, d)
+	if g.Settings().PriceSats != before {
+		t.Fatalf("config with a different helper was applied: price %d", g.Settings().PriceSats)
+	}
+	if live := g.LiveSSHGate(); live == nil || live.Helper != local || live.AllowSeconds != 60 {
+		t.Fatalf("helper changed: %+v", live)
+	}
+
+	d = droverVer(2)
+	d.Config.Settings.PriceSats = &price
+	d.SSHChanged = true
+	sshPrice := 7
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: local, AllowSeconds: 30, Price: &sshPrice}
+	applyDrover(g, d)
+	live := g.LiveSSHGate()
+	if g.Settings().PriceSats != 99 || live == nil || live.Helper != local || live.AllowSeconds != 30 || live.Price == nil || live.Price.BaseSats != 7 {
+		t.Fatalf("identical helper should apply price and duration: settings=%d ssh=%+v", g.Settings().PriceSats, live)
+	}
+
+	d = droverVer(3)
+	d.SSHChanged = true
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: local + "/", AllowSeconds: 15}
+	applyDrover(g, d)
+	live = g.LiveSSHGate()
+	if live == nil || live.Helper != local || live.AllowSeconds != 30 {
+		t.Fatalf("path trick applied: %+v", live)
+	}
+}
+
+func TestApplyDroverSSHGateNeedsLocal(t *testing.T) {
+	g := applyGate(t, gate.Options{})
+	d := droverVer(1)
+	price := 50
+	d.Config.Settings.PriceSats = &price
+	d.SSHChanged = true
+	d.Config.Settings.SSHGate = &drover.SSHGate{Helper: "/usr/local/sbin/spikes402-ssh-allow", AllowSeconds: 30}
+	applyDrover(g, d)
+	if g.Settings().PriceSats == 50 {
+		t.Fatal("signed ssh_gate without a local helper was applied")
+	}
+	if g.LiveSSHGate() != nil {
+		t.Fatalf("ssh_gate enabled from Drover: %+v", g.LiveSSHGate())
+	}
+}
+
 func challengeSats(t *testing.T, rec *httptest.ResponseRecorder) int64 {
 	t.Helper()
 	if rec.Code != http.StatusPaymentRequired {

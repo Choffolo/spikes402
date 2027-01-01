@@ -60,6 +60,15 @@ certificate is refused.
   the brick (default five minutes, or `ssh_gate_revert_after` on the
   signed config). If no one confirms locally, the previous `ssh_gate`
   is restored, even if Drover is down.
+- **Pinned `ssh_gate.helper`.** The helper runs privileged (directly
+  or via `sudo -n`). Its path comes only from the local config file.
+  A signed config whose `ssh_gate.helper` differs from that path,
+  including an unclean or rewritten path, is rejected as a whole and
+  the last good config stays. The same helper string is accepted.
+  Drover may still change `price` and `allow_seconds`, or omit
+  `ssh_gate` to turn the knock off. A wall whose local file has no
+  `ssh_gate` will not enable the knock from a signed config. There is
+  no signed field for sudo usage or helper arguments.
 - **Pinned TLS.** The wall trusts only `ca_cert` and checks the leaf pin on every connection.
 
 The last good signed config is stored in `state_dir/drover-last-good.json`.
@@ -128,7 +137,8 @@ carries it and keeps its last good config.
 config. A wall with `"pow_enabled": false` rejects a signed config that
 would install a `pow-only` bot policy, `autopilot.mode` `pause` or
 `adapt`, or an `ssh_gate` without a Lightning price. The last good config
-stays in force.
+stays in force. Independently of `pow_enabled`, a signed `ssh_gate`
+whose helper is not the local one is also rejected as a whole.
 
 ## Bot policies and MCP
 

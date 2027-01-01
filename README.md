@@ -129,7 +129,7 @@ A JSON file (see [`config.example.json`](config.example.json)):
 | `login_surge_failures_per_minute` | Failed logins per minute, site-wide, that add one and two levels for everyone. Two increasing counts. Config file only | `[100, 1000]` |
 | `login_price` | Let a login attempt be paid for over Lightning instead of worked for: `{"base_sats": 10, "max_sats": 640}`. The price doubles with each level, up to `max_sats` (default 64 × `base_sats`); a route's own `price` overrides it. See [Paying instead](#login-protection). Config file only | off |
 | `login_invoice_limits` | Caps on login invoices: `account_network_open` and `account_network_per_minute` (one account from one /24 or /48), `network_per_minute`, `per_minute`, `open`. Beyond any of them, no invoice: proof-of-work only, or `503` when `pow_enabled` is `false`. Config file only | `2, 6, 20, 60, 500` |
-| `ssh_gate` | SSH knock-to-allow (option A). **Off until set.** After a valid Argon2id proof or a Lightning payment, a host helper adds the client IP to an nftables set for a short time; SSH keys are still required. Fail closed. With `pow_enabled: false`, only a Lightning payment is accepted and `price` is required. See [SSH gating](#ssh-gating). Config file only | off |
+| `ssh_gate` | SSH knock-to-allow (option A). **Off until set.** After a valid Argon2id proof or a Lightning payment, a host helper adds the client IP to an nftables set for a short time; SSH keys are still required. Fail closed. With `pow_enabled: false`, only a Lightning payment is accepted and `price` is required. See [SSH gating](#ssh-gating). The helper path is config file only: a signed Drover config cannot change it. Drover may still change `price` and `allow_seconds`, or turn the knock off | off |
 | `mcp_routes` | Streamable HTTP MCP endpoints. One gated JSON-RPC call (for example `tools/call`) costs one payment or one proof-of-work, bound to that call. With `pow_enabled: false`, gated calls are Lightning only. See [MCP routes](#mcp-routes-streamable-http). Config file only | `[]` |
 | `protect` | Path patterns that require payment. `"/premium/**"` = everything under `/premium`; other patterns use [glob syntax](https://pkg.go.dev/path#Match), e.g. `"/*.pdf"`. See [Path matching](#path-matching) | required |
 | `protect_case_sensitive` | Match `protect` patterns with exact letter case. Off by default, because many websites serve `/Premium` like `/premium` | `false` |
@@ -919,6 +919,11 @@ The page is at `/.spikes402/ssh`. The same knock is also available as
 unless `price` is set. SSH invoices use `login_invoice_limits`, on top
 of the node guard. This is not supported when the proxy runs in Docker:
 see [contrib/ssh-gating/README.md](contrib/ssh-gating/README.md).
+
+The helper path is taken only from this file. A signed Drover config
+that names a different helper is rejected as a whole (the last good
+config stays). Drover may still change the SSH price and
+`allow_seconds`, or omit `ssh_gate` to turn the knock off.
 
 ## The 402 page (for people)
 

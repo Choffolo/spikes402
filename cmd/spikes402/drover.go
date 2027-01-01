@@ -15,8 +15,16 @@ import (
 
 func startDroverLoop(c *drover.Client, g *gate.Gate, cfg *config.Config) {
 	if last, ok := c.Store().LastGood(); ok {
-		applyDrover(g, c.Store().Unreachable())
-		log.Printf("drover: loaded last good signed config v%d", last.Version)
+		if cfg != nil {
+			if err := cfg.CheckDroverSettings(last.Settings); err != nil {
+				log.Printf("drover: last good signed config v%d ignored: %v (keeping local settings)", last.Version, err)
+				ok = false
+			}
+		}
+		if ok {
+			applyDrover(g, c.Store().Unreachable())
+			log.Printf("drover: loaded last good signed config v%d", last.Version)
+		}
 	}
 	if err := c.Register(); err != nil {
 		log.Printf("drover: register failed (will retry): %v", err)
@@ -58,7 +66,7 @@ func runDroverLoop(c *drover.Client, g *gate.Gate, every time.Duration) {
 		status = handlePull(g, ap, time.Now(), d, err, status)
 		apMu.Unlock()
 		if gate, did := c.Store().TickRevert(time.Now()); did {
-			if err := g.SetSSHGate(toGateSSH(gate)); err != nil {
+			if err := g.SetSSHGate(toGateSSH(g, gate)); err != nil {
 				log.Printf("drover: ssh_gate revert: %v", err)
 			} else {
 				log.Print("drover: ssh_gate change reverted (not confirmed in time)")
@@ -158,7 +166,7 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 		log.Printf("drover: mcp ignored: %v", err)
 	}
 	if d.Prudent || d.SSHChanged {
-		if err := g.SetSSHGate(toGateSSH(s.SSHGate)); err != nil {
+		if err := g.SetSSHGate(toGateSSH(g, s.SSHGate)); err != nil {
 			log.Printf("drover: apply ssh_gate: %v", err)
 		}
 	}
@@ -183,9 +191,13 @@ func botPolicies(in map[string]drover.BotPolicy) (map[string]gate.Policy, error)
 	return out, nil
 }
 
-// droverFitsWall refuses a signed config that would leave a Lightning-only
-// wall with a proof-of-work-only setting. Nothing from that config is applied.
+// droverFitsWall refuses a signed config that this wall must not apply:
+// a helper path that is not the local one, or a Lightning-only wall left
+// with a proof-of-work-only setting. Nothing from that config is applied.
 func droverFitsWall(g *gate.Gate, s drover.Settings) error {
+	if err := sshHelperFitsWall(g, s); err != nil {
+		return err
+	}
 	if !g.PowDisabled() {
 		return nil
 	}
@@ -206,11 +218,35 @@ func droverFitsWall(g *gate.Gate, s drover.Settings) error {
 	return nil
 }
 
-func toGateSSH(g *drover.SSHGate) *gate.SSHGate {
+// sshHelperFitsWall refuses a signed ssh_gate that would run a helper
+// other than the one in the local config file.
+func sshHelperFitsWall(g *gate.Gate, s drover.Settings) error {
+	if s.SSHGate == nil {
+		return nil
+	}
+	local := g.LocalSSHHelper()
+	if local == "" {
+		return errors.New(`signed ssh_gate needs "ssh_gate" in the local config file (the helper is never taken from Drover)`)
+	}
+	if s.SSHGate.Helper != local {
+		return fmt.Errorf("signed ssh_gate.helper %q differs from the local config", s.SSHGate.Helper)
+	}
+	return nil
+}
+
+func toGateSSH(wall *gate.Gate, g *drover.SSHGate) *gate.SSHGate {
 	if g == nil {
 		return nil
 	}
-	out := &gate.SSHGate{Helper: g.Helper, AllowSeconds: g.AllowSeconds}
+	helper := g.Helper
+	if wall != nil {
+		if local := wall.LocalSSHHelper(); local != "" {
+			helper = local
+		} else {
+			return nil
+		}
+	}
+	out := &gate.SSHGate{Helper: helper, AllowSeconds: g.AllowSeconds}
 	if g.Price != nil {
 		out.Price = &gate.LoginPrice{BaseSats: int64(*g.Price)}
 	}

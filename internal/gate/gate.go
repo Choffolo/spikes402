@@ -195,6 +195,10 @@ type Gate struct {
 	sshSlots     *prefixSlots
 	sshPay       *loginInvoices
 	sshBusyUntil atomic.Int64
+	// localSSHHelper is the helper path from startup. A signed Drover
+	// config cannot change it; SetSSHGate may turn the gate off or
+	// change price and allow_seconds, but the binary stays this path.
+	localSSHHelper string
 
 	nodeLog  rateLog // why no invoice was offered
 	classLog rateLog // bot classifications
@@ -262,6 +266,7 @@ func New(opt Options) *Gate {
 		if CheckSSHGate(opt.SSHGate) != nil {
 			panic("gate: invalid SSHGate")
 		}
+		g.localSSHHelper = opt.SSHGate.Helper
 		g.ssh = opt.SSHState
 		if g.ssh == nil {
 			g.ssh = NewSSHState()

@@ -59,7 +59,7 @@ func TestPowEnabledAllowsLoginAndSSHWithPrice(t *testing.T) {
 
 func TestCheckDroverSettingsLightningOnly(t *testing.T) {
 	off := false
-	c := &Config{PowEnabled: &off}
+	c := &Config{PowEnabled: &off, SSHGate: &gate.SSHGate{Helper: "/bin/allow"}}
 	price := 3
 	cases := []struct {
 		name string
@@ -87,6 +87,48 @@ func TestCheckDroverSettingsLightningOnly(t *testing.T) {
 	}
 	on := &Config{}
 	if err := on.CheckDroverSettings(drover.Settings{BotPolicies: map[string]drover.BotPolicy{"x": {Action: string(gate.ActionPoWOnly)}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckDroverSSHHelperPinned(t *testing.T) {
+	local := "/usr/local/sbin/spikes402-ssh-allow"
+	c := &Config{SSHGate: &gate.SSHGate{Helper: local}}
+	price := 3
+	ok := []drover.Settings{
+		{},
+		{SSHGate: &drover.SSHGate{Helper: local, AllowSeconds: 30, Price: &price}},
+	}
+	for i, s := range ok {
+		if err := c.CheckDroverSettings(s); err != nil {
+			t.Fatalf("accepted %d: %v", i, err)
+		}
+	}
+	bad := []struct {
+		name string
+		s    drover.Settings
+	}{
+		{"other binary", drover.Settings{SSHGate: &drover.SSHGate{Helper: "/usr/bin/true"}}},
+		{"unclean", drover.Settings{SSHGate: &drover.SSHGate{Helper: "/usr/local/sbin/../sbin/spikes402-ssh-allow"}}},
+		{"trailing slash", drover.Settings{SSHGate: &drover.SSHGate{Helper: local + "/"}}},
+		{"double slash", drover.Settings{SSHGate: &drover.SSHGate{Helper: "/usr/local/sbin//spikes402-ssh-allow"}}},
+		{"dot", drover.Settings{SSHGate: &drover.SSHGate{Helper: "/usr/local/sbin/./spikes402-ssh-allow"}}},
+		{"empty helper", drover.Settings{SSHGate: &drover.SSHGate{Helper: ""}}},
+		{"relative", drover.Settings{SSHGate: &drover.SSHGate{Helper: "spikes402-ssh-allow"}}},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			err := c.CheckDroverSettings(tc.s)
+			if err == nil || !strings.Contains(err.Error(), "ssh_gate") {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	none := &Config{}
+	if err := none.CheckDroverSettings(drover.Settings{SSHGate: &drover.SSHGate{Helper: local}}); err == nil || !strings.Contains(err.Error(), "local config") {
+		t.Fatalf("enable without local ssh_gate: %v", err)
+	}
+	if err := none.CheckDroverSettings(drover.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 }

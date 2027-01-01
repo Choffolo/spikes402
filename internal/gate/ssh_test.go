@@ -239,6 +239,17 @@ func TestSSHPayFlow(t *testing.T) {
 	}
 }
 
+func TestSetSSHGatePinsLocalHelper(t *testing.T) {
+	f := newSSHFixture(t)
+	if err := f.gate.SetSSHGate(&SSHGate{Helper: "/usr/bin/false", AllowSeconds: 15}); err != nil {
+		t.Fatal(err)
+	}
+	live := f.gate.LiveSSHGate()
+	if live == nil || live.Helper != "/usr/bin/true" || live.AllowSeconds != 15 {
+		t.Fatalf("helper not pinned: %+v", live)
+	}
+}
+
 func TestCheckSSHGate(t *testing.T) {
 	if err := CheckSSHGate(nil); err != nil {
 		t.Fatal(err)
