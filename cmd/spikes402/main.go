@@ -197,6 +197,7 @@ func main() {
 		PoW:       cfg.PoW,
 
 		PausedPoWDifficulty: cfg.PausedPoWDifficulty,
+		Autopilot:           cfg.Autopilot,
 		ChallengeTTL:        cfg.ChallengeTTL(),
 		PassTTL:             cfg.PassTTL(),
 		SecretKey:           secret,
@@ -240,6 +241,17 @@ func main() {
 	mux.Handle("/", g)
 	if cfg.ProtectionFloor.On() {
 		g.SetFloorOn(true)
+		live, why := config.ClampLive(cfg.ProtectionFloor, cfg.ProtectCaseSensitive, cfg.Paused, g.Settings())
+		if len(why) > 0 {
+			for _, w := range why {
+				log.Printf("WARNING: protection_floor clamped startup settings: %s", w)
+			}
+			g.NoteFloorClamp(why)
+		}
+		if err := g.UpdateSettings(live); err != nil {
+			log.Fatal(err)
+		}
+		clampSSHPrice(g, cfg)
 		log.Printf("protection floor on")
 	}
 	if droverClient != nil {

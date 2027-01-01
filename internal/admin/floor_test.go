@@ -55,6 +55,25 @@ func TestDashboardClampsBelowFloor(t *testing.T) {
 	}
 }
 
+func TestAIClampNotRecordedWhenRefused(t *testing.T) {
+	e := newEnvJSON(t, `,"ai_can_apply":true`, `"protection_floor":{"min_price_sats":5},`)
+	if rec, _ := e.call("PUT", "/api/settings", adminKey, map[string]any{"price_sats": 10}); rec.Code != 200 {
+		t.Fatalf("admin price: %d", rec.Code)
+	}
+	_, before, _ := e.gate.FloorStatus()
+	rec, _ := e.call("PUT", "/api/settings", aiKey, map[string]any{"price_sats": 1})
+	if rec.Code != 403 {
+		t.Fatalf("AI below floor should still be refused as weakening: %d %s", rec.Code, rec.Body)
+	}
+	_, after, _ := e.gate.FloorStatus()
+	if after != before {
+		t.Fatalf("clamp recorded on refused AI change: %d -> %d", before, after)
+	}
+	if e.gate.Settings().PriceSats != 10 {
+		t.Fatalf("price changed: %d", e.gate.Settings().PriceSats)
+	}
+}
+
 func TestOverridesCannotSetFloor(t *testing.T) {
 	e := newEnvJSON(t, "", `"protection_floor":{"min_price_sats":8},`)
 	path := filepath.Join(filepath.Dir(e.file), "state", "config.overrides.json")

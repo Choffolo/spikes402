@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/Choffolo/spikes402/internal/gate"
 	"github.com/Choffolo/spikes402/pow"
@@ -59,6 +61,9 @@ func (f *ProtectionFloor) Header() string {
 	if len(f.Protect) > 0 {
 		p := append([]string(nil), f.Protect...)
 		sort.Strings(p)
+		for i, pat := range p {
+			p[i] = url.PathEscape(pat)
+		}
 		parts = append(parts, "protect="+strings.Join(p, "|"))
 	}
 	if f.SlowMode != "" {
@@ -66,6 +71,13 @@ func (f *ProtectionFloor) Header() string {
 	}
 	return strings.Join(parts, ";")
 }
+
+func (f *ProtectionFloor) headerTooLong() bool {
+	return f.On() && len(f.Header()) > maxFloorHeader
+}
+
+// maxFloorHeader bounds X-Spikes402-Floor.
+const maxFloorHeader = 2048
 
 func (c *Config) checkFloor() error {
 	f := c.ProtectionFloor
@@ -76,9 +88,17 @@ func (c *Config) checkFloor() error {
 		return fmt.Errorf(`"protection_floor.min_price_sats" must be between 1 and %d`, maxPriceSats)
 	}
 	for _, p := range f.Protect {
+		for _, r := range p {
+			if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+				return fmt.Errorf(`"protection_floor.protect" pattern %q contains a control character`, p)
+			}
+		}
 		if err := checkPathPattern("protection_floor.protect pattern", p, c.ProtectCaseSensitive); err != nil {
 			return err
 		}
+	}
+	if f.headerTooLong() {
+		return fmt.Errorf(`"protection_floor" header encoding is longer than %d bytes`, maxFloorHeader)
 	}
 	switch f.SlowMode {
 	case "", "keep":
@@ -131,6 +151,9 @@ func (c *Config) floorViolations(curPaused bool) []string {
 		if c.PriceSats < f.MinPriceSats {
 			why = append(why, fmt.Sprintf("min_price_sats: price_sats %d", c.PriceSats))
 		}
+		if c.SSHGate != nil && (c.SSHGate.Price == nil || c.SSHGate.Price.BaseSats < f.MinPriceSats) {
+			why = append(why, "min_price_sats: ssh_gate.price")
+		}
 		for _, r := range c.Prices {
 			if r.PriceSats < f.MinPriceSats {
 				why = append(why, fmt.Sprintf("min_price_sats: prices %s %d", r.Pattern, r.PriceSats))
@@ -161,9 +184,9 @@ func (c *Config) floorViolations(curPaused bool) []string {
 		if mode == gate.AutopilotKeep {
 			why = append(why, "link_loss: autopilot.mode keep")
 		}
-		if mode == gate.AutopilotAdapt && f.MinPausedPoWDifficulty > 0 && c.Autopilot.Effective().MinBits < f.MinPausedPoWDifficulty {
-			why = append(why, "link_loss: adapt min_bits")
-		}
+	}
+	if f.MinPausedPoWDifficulty > 0 && c.Autopilot.Effective().MinBits < f.MinPausedPoWDifficulty {
+		why = append(why, "min_paused_pow_difficulty: autopilot.min_bits")
 	}
 	if f.NoFreeBots {
 		for k, p := range c.BotPolicies {
@@ -192,6 +215,12 @@ func (c *Config) ClampToFloor(curPaused bool) []string {
 			why = append(why, fmt.Sprintf("price_sats %d -> %d", c.PriceSats, f.MinPriceSats))
 			c.PriceSats = f.MinPriceSats
 		}
+		if c.SSHGate != nil && (c.SSHGate.Price == nil || c.SSHGate.Price.BaseSats < f.MinPriceSats) {
+			cp := *c.SSHGate
+			cp.Price = &gate.LoginPrice{BaseSats: f.MinPriceSats}
+			c.SSHGate = &cp
+			why = append(why, fmt.Sprintf("ssh_gate.price -> %d", f.MinPriceSats))
+		}
 		for i, r := range c.Prices {
 			if r.PriceSats < f.MinPriceSats {
 				why = append(why, fmt.Sprintf("prices %s %d -> %d", r.Pattern, r.PriceSats, f.MinPriceSats))
@@ -214,18 +243,17 @@ func (c *Config) ClampToFloor(curPaused bool) []string {
 		c.PausedPoWDifficulty = f.MinPausedPoWDifficulty
 	}
 	if f.LinkLoss == "slow" {
-		ap := c.Autopilot.Effective()
-		if ap.Mode == gate.AutopilotKeep {
+		if c.Autopilot.Effective().Mode == gate.AutopilotKeep {
 			c.Autopilot.Mode = gate.AutopilotPause
 			why = append(why, `link_loss: autopilot.mode keep -> pause`)
 		}
-		if c.Autopilot.Effective().Mode == gate.AutopilotAdapt && f.MinPausedPoWDifficulty > 0 && c.Autopilot.Effective().MinBits < f.MinPausedPoWDifficulty {
-			c.Autopilot.MinBits = f.MinPausedPoWDifficulty
-			if c.Autopilot.MaxBits > 0 && c.Autopilot.MaxBits < c.Autopilot.MinBits {
-				c.Autopilot.MaxBits = c.Autopilot.MinBits
-			}
-			why = append(why, fmt.Sprintf("link_loss: adapt min_bits -> %d", f.MinPausedPoWDifficulty))
+	}
+	if f.MinPausedPoWDifficulty > 0 && c.Autopilot.Effective().MinBits < f.MinPausedPoWDifficulty {
+		c.Autopilot.MinBits = f.MinPausedPoWDifficulty
+		if c.Autopilot.MaxBits > 0 && c.Autopilot.MaxBits < c.Autopilot.MinBits {
+			c.Autopilot.MaxBits = c.Autopilot.MinBits
 		}
+		why = append(why, fmt.Sprintf("autopilot.min_bits -> %d", f.MinPausedPoWDifficulty))
 	}
 	if f.NoFreeBots && len(c.BotPolicies) > 0 {
 		pols := maps.Clone(c.BotPolicies)

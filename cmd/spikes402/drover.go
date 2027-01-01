@@ -198,6 +198,32 @@ func applyDrover(g *gate.Gate, d drover.Decision) {
 			log.Printf("drover: apply ssh_gate: %v", err)
 		}
 	}
+	clampSSHPrice(g, droverCfg)
+}
+
+// clampSSHPrice raises a live SSH Lightning price to min_price_sats, and
+// restores a missing price so the knock cannot fall back to proof-of-work
+// when the floor sets a minimum price.
+func clampSSHPrice(g *gate.Gate, cfg *config.Config) {
+	if cfg == nil || cfg.ProtectionFloor == nil || cfg.ProtectionFloor.MinPriceSats < 1 {
+		return
+	}
+	live := g.LiveSSHGate()
+	if live == nil {
+		return
+	}
+	min := cfg.ProtectionFloor.MinPriceSats
+	if live.Price != nil && live.Price.BaseSats >= min {
+		return
+	}
+	live.Price = &gate.LoginPrice{BaseSats: min}
+	if err := g.SetSSHGate(live); err != nil {
+		log.Printf("drover: ssh_gate.price clamp: %v", err)
+		return
+	}
+	why := []string{fmt.Sprintf("ssh_gate.price -> %d", min)}
+	log.Printf("WARNING: protection_floor clamped ssh_gate.price to %d", min)
+	g.NoteFloorClamp(why)
 }
 
 // maxDroverBotPolicies matches the dashboard cap, so a signed config

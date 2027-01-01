@@ -202,9 +202,12 @@ down past it.
 Every key is optional. `slow_mode: "keep"` means that once slow mode
 is on, a remote or dashboard change cannot turn it off. `link_loss:
 "slow"` means autopilot cannot be `keep`. `no_free_bots` turns a
-`free` bot policy into `block`. Startup refuses a floor that cannot
-hold, for example `link_loss: "slow"` with `pow_enabled: false`, or
-settings already below the floor.
+`free` bot policy into `block`. When `min_price_sats` is set, an
+`ssh_gate.price` below that minimum is raised to it, and a missing
+SSH price is restored so the knock cannot fall back to proof-of-work.
+`pow_seconds_per_sat` is not covered by the floor. Startup refuses a
+floor that cannot hold, for example `link_loss: "slow"` with
+`pow_enabled: false`, or settings already below the floor.
 
 ## Lightning-only mode
 

@@ -394,15 +394,9 @@ func (s *Server) apply(ch config.Changes, by Role) (config.Public, error) {
 	}
 	n.ProtectionFloor = s.cfg.ProtectionFloor
 	why := n.ClampToFloor(s.gate.Settings().Paused || s.cfg.Paused)
-	if len(why) > 0 {
-		for _, w := range why {
-			log.Printf("WARNING: protection_floor clamped %s change: %s", by, w)
-		}
-		s.gate.NoteFloorClamp(why)
-	}
 	if by == RoleAI {
-		if why := config.WeakensProtection(s.cfg, n); len(why) > 0 {
-			return config.Public{}, fail(http.StatusForbidden, "this would reduce protection (%s); propose it for the human admin to approve", strings.Join(why, "; "))
+		if weaken := config.WeakensProtection(s.cfg, n); len(weaken) > 0 {
+			return config.Public{}, fail(http.StatusForbidden, "this would reduce protection (%s); propose it for the human admin to approve", strings.Join(weaken, "; "))
 		}
 		if s.baselineErr != nil {
 			return config.Public{}, fail(http.StatusForbidden, "confirmed settings could not be read; propose this for the human admin to approve")
@@ -411,8 +405,8 @@ func (s *Server) apply(ch config.Changes, by Role) (config.Public, error) {
 		if base == nil {
 			base = s.cfg
 		}
-		if why := config.NeedsConfirmation(base, n); len(why) > 0 {
-			return config.Public{}, fail(http.StatusForbidden, "this needs a human to confirm it (%s); propose it for the human admin to approve", strings.Join(why, "; "))
+		if need := config.NeedsConfirmation(base, n); len(need) > 0 {
+			return config.Public{}, fail(http.StatusForbidden, "this needs a human to confirm it (%s); propose it for the human admin to approve", strings.Join(need, "; "))
 		}
 	}
 	path := s.cfg.OverridesFile()
@@ -429,6 +423,12 @@ func (s *Server) apply(ch config.Changes, by Role) (config.Public, error) {
 	if err := s.gate.UpdateSettings(n.GateSettings()); err != nil {
 		log.Printf("admin: settings saved to %s but not applied: %v", path, err)
 		return config.Public{}, fail(http.StatusInternalServerError, "settings were saved but could not be applied: %v", err)
+	}
+	if len(why) > 0 {
+		for _, w := range why {
+			log.Printf("WARNING: protection_floor clamped %s change: %s", by, w)
+		}
+		s.gate.NoteFloorClamp(why)
 	}
 	s.cfg = n
 	if by == RoleAdmin {

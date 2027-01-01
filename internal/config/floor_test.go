@@ -22,7 +22,7 @@ func TestProtectionFloorHeaderCanonical(t *testing.T) {
 		MinPriceSats: 5, Protect: []string{"/premium/**", "/api/**"}, SlowMode: "keep",
 		MinPausedPoWDifficulty: 32, LinkLoss: "slow", NoFreeBots: true, MaxChallengesPerMinute: 30,
 	}
-	want := "link_loss=slow;max_challenges_per_minute=30;min_paused_pow_difficulty=32;min_price_sats=5;no_free_bots=true;protect=/api/**|/premium/**;slow_mode=keep"
+	want := "link_loss=slow;max_challenges_per_minute=30;min_paused_pow_difficulty=32;min_price_sats=5;no_free_bots=true;protect=%2Fapi%2F%2A%2A|%2Fpremium%2F%2A%2A;slow_mode=keep"
 	if got := f.Header(); got != want {
 		t.Fatalf("got %q", got)
 	}
@@ -40,6 +40,8 @@ func TestProtectionFloorStartupRefuses(t *testing.T) {
 		{"missing protect", `{` + base + `,"protection_floor":{"protect":["/api/**"]}}`, "protect"},
 		{"link_loss lightning-only", `{"origin":"http://o","price_sats":5,"protect":["/premium/**"],"pow_enabled":false,"lightning":{"backend":"fake"},"protection_floor":{"link_loss":"slow"}}`, "link_loss"},
 		{"argon floor too high", `{` + base + `,"pow_algorithm":"argon2id","protection_floor":{"min_paused_pow_difficulty":32}}`, "min_paused_pow_difficulty"},
+		{"control in protect", `{` + base + `,"protection_floor":{"protect":["/premium/\u0001"]}}`, "control"},
+		{"ssh price below", `{"origin":"http://o","price_sats":5,"protect":["/premium/**"],"ssh_gate":{"helper":"/usr/bin/true","price":{"base_sats":1}},"protection_floor":{"min_price_sats":5},"lightning":{"backend":"fake"}}`, "ssh_gate.price"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,6 +130,32 @@ func TestProtectionFloorFreeBotsAndSlow(t *testing.T) {
 	}
 	if c.Autopilot.Effective().Mode == gate.AutopilotKeep {
 		t.Fatal("link_loss left keep")
+	}
+}
+
+func TestProtectionFloorRaisesMinBitsWithoutLinkLoss(t *testing.T) {
+	c := &Config{
+		PriceSats: 5, Protect: []string{"/x"}, ChallengesPerMinute: 30, PowSecondsPerSat: 10,
+		Autopilot:       gate.Autopilot{Mode: gate.AutopilotAdapt, MinBits: 8, MaxBits: 12},
+		ProtectionFloor: &ProtectionFloor{MinPausedPoWDifficulty: 36},
+	}
+	c.ClampToFloor(false)
+	if c.Autopilot.MinBits != 36 || c.Autopilot.MaxBits < 36 {
+		t.Fatalf("min_bits not raised: %+v", c.Autopilot)
+	}
+}
+
+func TestProtectionFloorHeaderRejectsOversize(t *testing.T) {
+	pats := make([]string, 80)
+	for i := range pats {
+		pats[i] = "/p" + strings.Repeat("a", 40) + "/**"
+	}
+	f := &ProtectionFloor{Protect: pats}
+	c := &Config{ProtectCaseSensitive: true, ProtectionFloor: f, PowAlgorithm: "sha256d", PowEnabled: nil}
+	// checkFloor needs a Config; call through a loaded file is enough if patterns are valid.
+	_ = c
+	if !f.headerTooLong() {
+		t.Fatalf("expected oversize header, len %d", len(f.Header()))
 	}
 }
 

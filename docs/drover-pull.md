@@ -147,15 +147,18 @@ carries it and keeps its last good config.
 Drover config. When a signed config would go below the floor, the
 wall applies it and clamps each offending value to the floor (raise
 the price, re-add a protected path, keep slow mode, raise the
-slow-mode difficulty, force autopilot off `keep`, turn a `free` bot
-policy into `block`, cap `challenges_per_minute`). Each clamp is
+slow-mode difficulty and autopilot `min_bits`, force autopilot off
+`keep`, turn a `free` bot policy into `block`, cap
+`challenges_per_minute`, raise `ssh_gate.price`). Each clamp is
 logged. The last good signed config is still recorded.
+`pow_seconds_per_sat` is not covered by the floor.
 
 The wall reports the floor on `POST /v1/config` as
 `X-Spikes402-Floor`, a compact canonical list such as
-`min_price_sats=5;protect=/premium/**;slow_mode=keep`. Keys are
-sorted. The floor holds no secrets. Drover is not required to read
-the header; the wall remains the enforcer.
+`min_price_sats=5;protect=%2Fpremium%2F%2A%2A;slow_mode=keep`. Keys are
+sorted. Protect patterns are percent-encoded. The header is at most
+2048 bytes. The floor holds no secrets. Drover is not required to
+read the header; the wall remains the enforcer.
 
 ## Lightning-only walls
 

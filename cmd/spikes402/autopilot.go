@@ -4,6 +4,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/Choffolo/spikes402/internal/config"
 	"github.com/Choffolo/spikes402/internal/gate"
 )
 
@@ -136,11 +137,26 @@ func (a *autopilot) baseline() uint64 {
 }
 
 func (a *autopilot) update(s gate.Settings) {
+	s = clampAutopilotSettings(a.g, s)
 	if err := a.g.UpdateSettings(s); err != nil {
 		log.Printf("drover: autopilot: %v", err)
 		return
 	}
 	a.engaged, a.applied = true, s
+}
+
+func clampAutopilotSettings(g *gate.Gate, s gate.Settings) gate.Settings {
+	if droverCfg == nil || !droverCfg.ProtectionFloor.On() {
+		return s
+	}
+	live, why := config.ClampLive(droverCfg.ProtectionFloor, droverCfg.ProtectCaseSensitive, s.Paused, s)
+	if len(why) > 0 {
+		g.NoteFloorClamp(why)
+	}
+	if min := droverCfg.ProtectionFloor.MinPausedPoWDifficulty; min > 0 && live.Paused && pausedBits(live) < min {
+		live.PausedPoWDifficulty = min
+	}
+	return live
 }
 
 // reassert puts the autopilot's pause back after something else (the
@@ -161,6 +177,7 @@ func (a *autopilot) restore(why string) {
 	}
 	live := a.g.Settings()
 	live.Paused, live.PausedPoWDifficulty = a.before.Paused, a.before.PausedPoWDifficulty
+	live = clampAutopilotSettings(a.g, live)
 	if err := a.g.UpdateSettings(live); err != nil {
 		log.Printf("drover: autopilot restore: %v", err)
 	}

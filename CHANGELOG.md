@@ -7,7 +7,8 @@
   below the floor is applied with each offending value clamped to the
   floor, and a warning is logged per field. The dashboard and
   `/.spikes402/wall-status` show the clamp count. The wall reports the
-  floor to Drover in `X-Spikes402-Floor`.
+  floor to Drover in `X-Spikes402-Floor`. `pow_seconds_per_sat` is
+  not covered by the floor.
 - **Security.** A signed Drover config can no longer choose
   `ssh_gate.helper`. The helper runs privileged (directly or via
   `sudo -n`), so it comes only from the local config file. A signed
